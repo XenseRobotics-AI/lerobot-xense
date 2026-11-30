@@ -260,6 +260,23 @@ def test_preflight_rejection_is_atomic_for_pair(rig):
     robot._station = None
 
 
+def test_interception_discards_remaining_reset_points(rig):
+    robot, drivers, _ = rig
+    driver = next(iter(drivers.values()))
+    driver.status.return_value.intercepted_steps = 7
+
+    def intercept(q, *, expected_interceptions):
+        assert expected_interceptions == 7
+        driver.status.return_value.intercepted_steps += 1
+
+    driver.submit_joints.side_effect = intercept
+    robot.reset_to_initial_position()
+    wait_for(lambda: not robot._joint_reset.active)
+    assert "intercepted" in robot.get_reset_status()["error"]
+    driver.submit_joints.assert_called_once()
+    assert all(d.cancel.call_count >= 2 for d in drivers.values())
+
+
 def test_submit_failure_cancels_the_whole_transaction(rig):
     robot, drivers, _ = rig
     list(drivers.values())[-1].submit_joints.side_effect = RuntimeError("submit rejected")
@@ -440,6 +457,7 @@ def test_startup_captures_actual_joints_only_after_success(rig, monkeypatch, go_
 
     if isinstance(robot, BiEliteCS66RT):
         robot._connect_arm = Mock()
+        robot._check_joint_move = Mock()
         monkeypatch.setattr(bi_module, "_import_elite_sdk", lambda: SimpleNamespace())
         robot._move_j_blocking = Mock(side_effect=move)
     else:
@@ -457,6 +475,8 @@ def test_startup_captures_actual_joints_only_after_success(rig, monkeypatch, go_
         robot._move_j_blocking = Mock(side_effect=lambda *args: move("arm", *args))
     robot.connect(go_to_start=go_to_start)
     assert robot._move_j_blocking.called == go_to_start
+    if isinstance(robot, BiEliteCS66RT):
+        robot._check_joint_move.assert_not_called()
     for side, feed in feedback.items():
         expected[side] = feed.q.copy()
         np.testing.assert_array_equal(goals_for(robot)[side], expected[side])

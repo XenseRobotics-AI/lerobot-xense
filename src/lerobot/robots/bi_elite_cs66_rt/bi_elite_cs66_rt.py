@@ -48,6 +48,7 @@ from lerobot.robots.bi_elite_cs66_rt.config_bi_elite_cs66_rt import (
     BiEliteCS66RTControlMode,
 )
 from lerobot.robots.bi_elite_cs66_rt.gripper_snapshots import GripperSnapshot, TaccapGripperSnapshotReader
+from lerobot.robots.bi_elite_cs66_rt.station_guard import StationCoordinator, make_station
 from lerobot.robots.elite_cs66_rt import elite_cs66_rt as _elite_mod
 from lerobot.robots.elite_cs66_rt.elite_cs66_rt import (
     _configure_native_driver,
@@ -113,8 +114,7 @@ class BiEliteCS66RT(Robot):
 
         # Per-arm SDK handles + servo state.
         self._driver: dict[str, Any] = dict.fromkeys(_SIDES)
-        # Station collision layer (native_collision_profile): the libpyelite
-        # StationLayer and the StationCoordinator planning both arms through it.
+        # Optional workcell geometry and the paired servo command filter.
         self._station: Any = None
         self._coordinator: Any = None
         self._station_gripper_stop = threading.Event()
@@ -460,18 +460,17 @@ class BiEliteCS66RT(Robot):
             raise DeviceAlreadyConnectedError(f"{self} already connected, do not run connect() twice.")
 
         if self.config.native_collision_profile is not None:
-            from libpyelite.collision import StationLayer
-
             # Validate geometry/backend/calibration before powerOn/brakeRelease
             # or gripper enable. Actual TCP transforms are obtained later.
-            preflight = StationLayer(self._assembly, self.config.native_collision_profile, [np.eye(4), np.eye(4)])
+            preflight = make_station(self._assembly, self.config.native_collision_profile, [np.eye(4), np.eye(4)])
             self._configure_station_grippers(preflight)
         self._joint_reset.prepare_connection()
         self._recording_paused = False
         self._recording_pause_error = None
         self._q_start = dict.fromkeys(_SIDES)
         self._cs = _import_elite_sdk()
-        # Native workers own the high-rate path; preserve the Python station logic.
+        if self.config.native_collision_profile is not None and not hasattr(self._cs._native, "PairedServo"):
+            raise RuntimeError("Rebuild the Elite and RoboGuard wheels with ./setup_env.sh --install --elite")
 
         try:
             # --- Bring up both controllers (+ their grippers) in parallel ---
@@ -523,7 +522,6 @@ class BiEliteCS66RT(Robot):
                     side,
                     self._arm_start_pose(side),
                     self.config.start_move_duration_s,
-                    path_checked=True,
                     paired_failed=paired_failed,
                 )
             if paired_failed.is_set():
@@ -535,7 +533,6 @@ class BiEliteCS66RT(Robot):
 
         try:
             if go_to_start:
-                self._check_joint_move({side: self._arm_start_pose(side) for side in _SIDES}, "start move")
                 self.logger.info(
                     f"Bi Elite CS66 moving both arms to start_position over {self.config.start_move_duration_s:.1f}s..."
                 )
@@ -675,20 +672,14 @@ class BiEliteCS66RT(Robot):
         for side in _SIDES:
             self._stop_servo_loop(side)
 
-        # Smooth return to home for both arms in parallel before teardown,
-        # unless the collision layer finds the joint path to home blocked.
+        # MoveJ uses the Elite controller. An existing session fault still inhibits motion.
         go_home = True
         home_error: Exception | None = None
-        if self._station is not None:
-            try:
-                if getattr(self, "_recording_paused", False):
-                    # Camera/encoder teardown finished while the arms were idle.
-                    # Revalidate geometry before home, without resuming teleop.
-                    self.resume_after_recording(resume_servos=False)
-                self._check_joint_move({side: self._arm_home_pose(side) for side in _SIDES}, "return-to-home")
-            except Exception as exc:
+        if self._coordinator is not None:
+            fault = self._coordinator.status().error or getattr(self, "_recording_pause_error", None)
+            if fault:
                 go_home = False
-                self.logger.error(f"Skipping return-to-home, arms left where they are: {exc}")
+                self.logger.warn(f"Skipping return-to-home after station fault: {fault}")
         if go_home:
             try:
                 self._run_arms_paired(self._return_home_arm, "return-to-home")
@@ -745,7 +736,6 @@ class BiEliteCS66RT(Robot):
                 side,
                 self._arm_home_pose(side),
                 self.config.home_move_duration_s,
-                path_checked=True,
                 paired_failed=paired_failed,
             )
         finally:
@@ -940,7 +930,7 @@ class BiEliteCS66RT(Robot):
                         # Native validation retains the configured 100 ms age,
                         # validity, sequence and joint-limit checks unchanged.
                         q = self._measured_joints()
-                        self._station.station_q(q["left"], q["right"])
+                        self._station.station_q(q)
                         return
                     except RuntimeError:
                         pass  # allow the publisher to recover from encoder IO
@@ -1005,8 +995,7 @@ class BiEliteCS66RT(Robot):
             st = self._coordinator.status()
             self.logger.error(
                 f"[station] ticks={st.ticks} overruns={st.overruns} max_tick={st.max_tick_s * 1000:.2f} ms "
-                f"error={st.error!r} last: held={list(st.last.held)} limited={list(st.last.limited)} "
-                f"clearance={st.last.clearance.minimum_distance * 1000:.1f} mm"
+                f"error={st.error!r} decision={st.decision}"
             )
         if self._station_gripper_error is not None:
             self.logger.error(f"[station] gripper publisher error: {self._station_gripper_error}")
@@ -1027,32 +1016,23 @@ class BiEliteCS66RT(Robot):
                 )
 
     def _start_station_layer(self) -> None:
-        """Bring up the station collision layer when the recipe asks for it.
-
-        Both drivers switch to external planning and one StationCoordinator plans
-        them together through the same StationGuard libpyelite.sim runs. Must run
-        before any servo loop starts (nothing else feeds the senders then).
-        """
+        """Install the paired joint filter before starting either servo."""
         profile = self.config.native_collision_profile
         if profile is None:
             return
-        from libpyelite.collision import StationLayer
-
         # The same tool0 <- TCP the drivers plan with (_make_driver_config).
         if any(self._native_tools[side] is None for side in _SIDES):
             raise RuntimeError("Both native driver TCP transforms must be configured before the station layer")
         tools = [self._native_tools[side] for side in _SIDES]
-        self._station = StationLayer(self._assembly, profile, tools)
+        self._station = make_station(self._assembly, profile, tools)
         self._configure_station_grippers(self._station)
         self._start_station_gripper_publisher()
-        native = {side: self._driver[side]._native for side in _SIDES}
-        for side in _SIDES:
-            native[side].setExternalPlanning(True)
-        self._coordinator = self._cs._native.StationCoordinator(
-            self._station.guard, native["left"], native["right"], self._rtsi["left"], self._rtsi["right"]
+        pair = self._cs._native.PairedServo(
+            self._driver["left"]._native, self._driver["right"]._native, self._rtsi["left"], self._rtsi["right"]
         )
+        self._coordinator = StationCoordinator(self._station, pair, self.config.servoj_time, self.logger)
         self._coordinator.start()
-        self.logger.info(f"Station collision layer active: {self._station.path}")
+        self.logger.info(f"Station collision layer active: {self._station.profile}")
 
     def _configure_station_grippers(self, station) -> None:
         for side in _SIDES:
@@ -1067,8 +1047,14 @@ class BiEliteCS66RT(Robot):
                     f"{gripper.config.type!r}. XGripper collision checking is unsupported; "
                     "set native_collision_profile to null."
                 )
+        calibration = self.config.native_collision_gripper_calibration
+        if not isinstance(calibration, dict) or set(calibration) != set(_SIDES):
+            raise ValueError("Collision checking needs left and right native_collision_gripper_calibration")
+        for side, joints in calibration.items():
+            if not isinstance(joints, dict) or any(not name.startswith(side + "_") for name in joints):
+                raise ValueError(f"Invalid {side} gripper calibration joint names")
         station.configure_grippers(
-            self.config.native_collision_gripper_calibration,
+            {i: calibration[side] for i, side in enumerate(_SIDES)},
             self.config.native_collision_gripper_max_age_s,
             opening_tolerance=self.config.native_collision_gripper_opening_tolerance,
         )
@@ -1095,7 +1081,7 @@ class BiEliteCS66RT(Robot):
         deadline = time.monotonic() + 1.0
         while True:
             try:
-                self._station.station_q([0.0] * 6, [0.0] * 6)
+                self._station.station_q([[0.0] * 6, [0.0] * 6])
                 break
             except RuntimeError as exc:
                 if time.monotonic() >= deadline:
@@ -1107,8 +1093,8 @@ class BiEliteCS66RT(Robot):
         while not stop.is_set():
             try:
                 snapshots = {side: readers[side].read() for side in _SIDES}
+                station.publish_gripper_snapshots({i: snapshots[side] for i, side in enumerate(_SIDES)})
                 self._station_gripper_samples = (time.monotonic(), snapshots)
-                station.publish_gripper_snapshots(snapshots)
                 self._station_gripper_error = None
             except Exception as exc:
                 self._station_gripper_error = str(exc)
@@ -1140,7 +1126,7 @@ class BiEliteCS66RT(Robot):
         return {side: np.asarray(self._rtsi[side].getActualJointPositions(), dtype=np.float64) for side in _SIDES}
 
     def _check_joint_move(self, targets: dict[str, list[float]], what: str) -> None:
-        """Refuse a MoveJ whose straight joint path the collision layer finds blocked.
+        """Refuse a joint reset whose straight joint path the collision layer finds blocked.
 
         ``targets`` maps the moving arm(s) to their goal; any other arm stays at
         its measured joints. Arms moved together share one duration, so their
@@ -1152,7 +1138,8 @@ class BiEliteCS66RT(Robot):
         start = self._measured_joints()
         end = {side: np.asarray(targets.get(side, start[side]), dtype=np.float64) for side in _SIDES}
         result = self._station.check_joint_path(start, end)
-        if not result.safe:
+        if result.safe is not True:
+            self.logger.warn(f"{what} blocked by station path preflight; holding both arms")
             raise RuntimeError(
                 f"{what} refused by the station collision layer: the joint path reaches "
                 f"{result.minimum_distance * 1000:.1f} mm between {result.pair} (clearance {result.clearance * 1000:.1f} mm)"
@@ -1163,14 +1150,10 @@ class BiEliteCS66RT(Robot):
         side: str,
         target_joints: list[float],
         duration_s: float,
-        path_checked: bool = False,
         paired_failed: threading.Event | None = None,
     ) -> None:
         driver = self._driver[side]
         assert driver is not None
-        self._check_station_health()  # also required for a previously checked joint path
-        if not path_checked:
-            self._check_joint_move({side: list(target_joints)}, f"{side} MoveJ")
         if paired_failed is not None and paired_failed.is_set():
             raise RuntimeError(f"{side} MoveJ skipped: the paired arm's move failed")
         was_running = driver.status().running

@@ -123,12 +123,12 @@ class AssemblyAdapterTests(unittest.TestCase):
                 cfg = robot._make_driver_config(side)
             np.testing.assert_allclose(cfg.tool, expected[-1])
             robot._driver[side] = SimpleNamespace(_native=Mock())
-        coordinator = Mock()
-        robot._cs = SimpleNamespace(_native=SimpleNamespace(StationCoordinator=Mock(return_value=coordinator)))
+        robot._cs = SimpleNamespace(_native=SimpleNamespace(PairedServo=Mock()))
         # These tests isolate TCP/coordinator wiring. Measured gripper startup
         # and rejection are exercised by test_elite_gripper_collision.py.
         with (
-            patch("libpyelite.collision.StationLayer") as layer,
+            patch("lerobot.robots.bi_elite_cs66_rt.bi_elite_cs66_rt.make_station") as layer,
+            patch("lerobot.robots.bi_elite_cs66_rt.bi_elite_cs66_rt.StationCoordinator"),
             patch.object(robot, "_configure_station_grippers"),
             patch.object(robot, "_start_station_gripper_publisher"),
         ):
@@ -150,29 +150,30 @@ class AssemblyAdapterTests(unittest.TestCase):
             robot._driver[side] = SimpleNamespace(_native=native[side])
             robot._rtsi[side] = Mock()
             robot._native_tools[side] = np.eye(4).ravel().tolist()
-        coordinator = Mock()
-        robot._cs = SimpleNamespace(_native=SimpleNamespace(StationCoordinator=Mock(return_value=coordinator)))
+        robot._cs = SimpleNamespace(_native=SimpleNamespace(PairedServo=Mock()))
         with (
+            patch("lerobot.robots.bi_elite_cs66_rt.bi_elite_cs66_rt.StationCoordinator") as coordinator,
+            patch("lerobot.robots.bi_elite_cs66_rt.bi_elite_cs66_rt.make_station"),
             patch.object(robot, "_configure_station_grippers"),
             patch.object(robot, "_start_station_gripper_publisher"),
         ):
             robot._start_station_layer()
-        for side in ("left", "right"):
-            native[side].setExternalPlanning.assert_called_once_with(True)
-        args = robot._cs._native.StationCoordinator.call_args.args
-        self.assertIs(args[0], robot._station.guard)
-        self.assertEqual(args[1:], (native["left"], native["right"], robot._rtsi["left"], robot._rtsi["right"]))
-        coordinator.start.assert_called_once()
-        robot._stop_station_layer()
-        coordinator.stop.assert_called_once()
+            robot._cs._native.PairedServo.assert_called_once_with(
+                native["left"], native["right"], robot._rtsi["left"], robot._rtsi["right"]
+            )
+            self.assertIs(coordinator.call_args.args[1], robot._cs._native.PairedServo.return_value)
+            coordinator.return_value.start.assert_called_once()
+            robot._stop_station_layer()
+            coordinator.return_value.stop.assert_called_once()
         self.assertIsNone(robot._station)
 
-    def test_movej_through_the_table_is_refused(self):
-        from libpyelite.collision import StationLayer
+    def test_reset_through_the_table_is_refused(self):
+        pytest.importorskip("xense_roboguard")
+        from lerobot.robots.bi_elite_cs66_rt.station_guard import make_station
 
         robot = self.make_robot("diagonal-08")
         assembly = Assembly("diagonal-08")
-        robot._station = StationLayer(assembly, "auto", [np.eye(4)] * 2)
+        robot._station = make_station(assembly, "auto", [np.eye(4)] * 2)
         start = {side: assembly.initial_pose(side) for side in ("left", "right")}
         for side in ("left", "right"):
             robot._rtsi[side] = Mock(getActualJointPositions=Mock(return_value=start[side].tolist()))
@@ -180,7 +181,7 @@ class AssemblyAdapterTests(unittest.TestCase):
         down = start["left"].copy()
         down[1] += 1.5  # shoulder well down into the table
         with self.assertRaisesRegex(RuntimeError, "refused by the station collision layer"):
-            robot._check_joint_move({"left": down}, "left MoveJ")
+            robot._check_joint_move({"left": down}, "reset")
 
     def test_rpy_feedback_matches_native_conversion(self):
         for tcp in ([0.2, 0.3, 0.4, 0.7, -0.4, 1.2], [0, 0, 0, 2.1, 1.0, -2.0]):

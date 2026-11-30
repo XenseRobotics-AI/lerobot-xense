@@ -178,6 +178,9 @@ class JointReset:
         outcome = "cancelled"
         error = None
         try:
+            initial_interceptions = {
+                side: getattr(driver.status(), "intercepted_steps", None) for side, driver in drivers.items()
+            }
             # Cancel both stale Cartesian/joint targets before measuring the
             # stopped origin used for station preflight and interpolation.
             with self.lock:
@@ -193,6 +196,8 @@ class JointReset:
                 for side, driver in drivers.items():
                     driver.check_error()
                     status = driver.status()
+                    if getattr(status, "intercepted_steps", None) != initial_interceptions[side]:
+                        raise RuntimeError(f"{side} joint reset intercepted; holding the accepted position")
                     if status.error or not status.running:
                         raise RuntimeError(f"{side} native servo stopped during reset: {status.error}")
                     if not driver.isRobotConnected() or not feedback[side].isConnected():
@@ -253,7 +258,11 @@ class JointReset:
                             target = (
                                 goals[side] if alpha == 1.0 else origin[side] + blend * (goals[side] - origin[side])
                             )
-                            driver.submit_joints(target.tolist())
+                            count = initial_interceptions[side]
+                            if count is None:
+                                driver.submit_joints(target.tolist())
+                            else:
+                                driver.submit_joints(target.tolist(), expected_interceptions=count)
                         endpoint_sent = alpha == 1.0
                 self._cancel.wait(min(0.01, cfg.command_stale_timeout_s / 4, cfg.reset_feedback_timeout_s / 4))
         except Exception as exc:

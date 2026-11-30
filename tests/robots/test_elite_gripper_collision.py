@@ -1,6 +1,5 @@
 """Hardware-free Elite gripper publisher and collision startup regressions."""
 
-import sys
 import threading
 import time
 import unittest
@@ -62,12 +61,11 @@ class PublisherTests(unittest.TestCase):
         robot._coordinator.status.return_value = SimpleNamespace(running=True, error="")
         return robot
 
-    def test_station_fault_prevents_servo_restart_and_prechecked_movej(self):
+    def test_station_fault_prevents_servo_restart_and_reset(self):
         robot = self.station_robot()
         robot._coordinator.status.return_value = SimpleNamespace(running=False, error="Right gripper is stale")
         for operation in (
             lambda: robot._start_servo_loop("right"),
-            lambda: robot._move_j_blocking("right", [0.0] * 6, 3.0, path_checked=True),
             lambda: robot._check_joint_move({"right": [0.0] * 6}, "return-to-home"),
         ):
             with self.subTest(operation=operation), self.assertRaisesRegex(RuntimeError, "Right gripper is stale"):
@@ -201,7 +199,7 @@ class PublisherTests(unittest.TestCase):
             if side == "left":
                 raise RuntimeError("Controller rejected/aborted MoveJ")
             self.assertTrue(paired_failed.wait(1.0))
-            robot._move_j_blocking(side, [0.0] * 6, 1.0, path_checked=True, paired_failed=paired_failed)
+            robot._move_j_blocking(side, [0.0] * 6, 1.0, paired_failed=paired_failed)
 
         with self.assertRaisesRegex(RuntimeError, "rejected/aborted"):
             robot._run_arms_paired(work, "reset move")
@@ -332,7 +330,9 @@ class PublisherTests(unittest.TestCase):
     def test_configured_tolerance_reaches_collision_layer(self):
         robot = self.robot()
         robot.config = BiEliteCS66RTConfig(native_collision_gripper_opening_tolerance=0.002)
+        robot.config.native_collision_gripper_calibration = {"left": {"left_finger": []}, "right": {"right_finger": []}}
         robot._configure_station_grippers(robot._station)
+        self.assertEqual(robot._station.configure_grippers.call_args.args[0], {0: {"left_finger": []}, 1: {"right_finger": []}})
         self.assertEqual(robot._station.configure_grippers.call_args.kwargs["opening_tolerance"], 0.002)
 
     def test_negative_or_nonfinite_tolerance_is_rejected(self):
@@ -355,7 +355,7 @@ class PublisherTests(unittest.TestCase):
         robot._assembly = Mock()
         robot._connect_arm = Mock()
         with (
-            patch.dict(sys.modules, {"libpyelite.collision": SimpleNamespace(StationLayer=Mock())}),
+            patch("lerobot.robots.bi_elite_cs66_rt.bi_elite_cs66_rt.make_station"),
             patch("lerobot.robots.bi_elite_cs66_rt.bi_elite_cs66_rt._import_elite_sdk") as sdk,
             self.assertRaisesRegex(ValueError, "XGripper collision checking is unsupported"),
         ):
@@ -381,13 +381,7 @@ class PublisherTests(unittest.TestCase):
         robot._configure_station_grippers = Mock(side_effect=ValueError("missing calibration"))
         robot._connect_arm = Mock()
         with (
-            patch.dict(
-                sys.modules,
-                {
-                    "libpyelite": SimpleNamespace(),
-                    "libpyelite.collision": SimpleNamespace(StationLayer=Mock(return_value=Mock())),
-                },
-            ),
+            patch("lerobot.robots.bi_elite_cs66_rt.bi_elite_cs66_rt.make_station"),
             patch("lerobot.robots.bi_elite_cs66_rt.bi_elite_cs66_rt._import_elite_sdk") as sdk,
             self.assertRaisesRegex(ValueError, "missing calibration"),
         ):
@@ -580,7 +574,7 @@ def test_partial_resume_failure_stops_both_senders_and_stays_latched(robot):
         robot.resume_after_recording()
 
 
-def test_disconnect_revalidates_after_camera_teardown_without_restarting_servo(robot):
+def test_disconnect_uses_native_movej_without_resuming_station_after_recording(robot):
     robot.pause_for_recording()
     events = []
     camera = Mock(is_connected=True)
@@ -591,7 +585,7 @@ def test_disconnect_revalidates_after_camera_teardown_without_restarting_servo(r
     robot._return_home_arm = Mock()
     drivers = dict(robot._driver)
     robot.disconnect()
-    assert events == ["camera_closed", "fresh", "home_checked"]
+    assert events == ["camera_closed"]
     assert robot._return_home_arm.call_count == 2
     for driver in drivers.values():
         driver.startServo.assert_not_called()

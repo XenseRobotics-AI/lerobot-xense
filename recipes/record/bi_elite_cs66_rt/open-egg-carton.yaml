@@ -155,10 +155,9 @@ robot:
   native_max_target_rotation_jump: 0.3     # rad
   native_max_target_joint_jump: 0.3        # rad, joint targets only
   # Collision avoidance (table, stand, self, other arm): null | auto | <collision.json>.
-  # Set, the robot plans both arms through the same native StationGuard as
-  # libpyelite.sim (check the recipe there first), and MoveJ start/home moves are
-  # refused when their joint path is blocked. Not yet validated on hardware.
-  # `auto` uses this assembly's TacCap collision.json (python -m libpyelite.sim --collision-profile auto).
+  # RoboGuard checks paired servo steps and the reset path. Start/home MoveJ
+  # use the Elite controller's native checks. Not yet validated on hardware.
+  # `auto` uses this assembly's TacCap collision.json.
   native_collision_profile: auto
   # Grippers move freely; measured state updates geometry and constrains only the arms.
   # Hardware mapping confirmed by the operator: 0 = closed (0 rad), 1 = open (28.92 deg).

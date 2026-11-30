@@ -185,7 +185,7 @@ class BiEliteCS66RTConfig(RobotConfig):
     native_contact_monitor: dict | None = None
     # Collision avoidance (table, stand, self, other arm): null, "auto" (the
     # assembly's collision.json) or a path. Needs native_assembly; the robot then
-    # runs both arms through the same StationGuard as libpyelite.sim.
+    # filters paired servo steps through RoboGuard and preflights joint resets.
     # Hardware collision checking supports TacCap followers only, not retired XGrippers.
     native_collision_profile: str | None = None
     # Actual sensor opening -> URDF driver coordinate calibration, per side.
