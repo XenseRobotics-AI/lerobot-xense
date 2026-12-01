@@ -3,6 +3,7 @@
 import threading
 import time
 import unittest
+from contextlib import ExitStack
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -28,7 +29,11 @@ class PublisherTests(unittest.TestCase):
         robot._station_gripper_samples = None
         robot._station_gripper_readers = {}
         robot._coordinator = None
-        robot.config = SimpleNamespace(native_collision_gripper_publish_hz=100.0, native_collision_profile=None)
+        robot._station_resources = ExitStack()
+        robot.config = SimpleNamespace(
+            native_collision_gripper_publish_hz=100.0, native_collision_profile=None,
+            native_collision_hardware_test_mode=False,
+        )
         robot._joint_reset = JointReset(robot.config)
         robot._servo_lock = {side: threading.Lock() for side in ("left", "right")}
         robot._last_tcp_command = dict.fromkeys(("left", "right"))
@@ -355,7 +360,7 @@ class PublisherTests(unittest.TestCase):
         robot._assembly = Mock()
         robot._connect_arm = Mock()
         with (
-            patch("lerobot.robots.bi_elite_cs66_rt.bi_elite_cs66_rt.make_station"),
+            patch("lerobot.robots.bi_elite_cs66_rt.bi_elite_cs66_rt.open_station"),
             patch("lerobot.robots.bi_elite_cs66_rt.bi_elite_cs66_rt._import_elite_sdk") as sdk,
             self.assertRaisesRegex(ValueError, "XGripper collision checking is unsupported"),
         ):
@@ -381,7 +386,7 @@ class PublisherTests(unittest.TestCase):
         robot._configure_station_grippers = Mock(side_effect=ValueError("missing calibration"))
         robot._connect_arm = Mock()
         with (
-            patch("lerobot.robots.bi_elite_cs66_rt.bi_elite_cs66_rt.make_station"),
+            patch("lerobot.robots.bi_elite_cs66_rt.bi_elite_cs66_rt.open_station"),
             patch("lerobot.robots.bi_elite_cs66_rt.bi_elite_cs66_rt._import_elite_sdk") as sdk,
             self.assertRaisesRegex(ValueError, "missing calibration"),
         ):

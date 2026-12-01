@@ -48,7 +48,7 @@ from lerobot.robots.bi_elite_cs66_rt.config_bi_elite_cs66_rt import (
     BiEliteCS66RTControlMode,
 )
 from lerobot.robots.bi_elite_cs66_rt.gripper_snapshots import GripperSnapshot, TaccapGripperSnapshotReader
-from lerobot.robots.bi_elite_cs66_rt.station_guard import StationCoordinator, make_station
+from lerobot.robots.bi_elite_cs66_rt.station_guard import StationCoordinator, open_station
 from lerobot.robots.elite_cs66_rt import elite_cs66_rt as _elite_mod
 from lerobot.robots.elite_cs66_rt.elite_cs66_rt import (
     _configure_native_driver,
@@ -115,6 +115,7 @@ class BiEliteCS66RT(Robot):
         # Per-arm SDK handles + servo state.
         self._driver: dict[str, Any] = dict.fromkeys(_SIDES)
         # Optional workcell geometry and the paired servo command filter.
+        self._station_resources = contextlib.ExitStack()
         self._station: Any = None
         self._coordinator: Any = None
         self._station_gripper_stop = threading.Event()
@@ -462,8 +463,13 @@ class BiEliteCS66RT(Robot):
         if self.config.native_collision_profile is not None:
             # Validate geometry/backend/calibration before powerOn/brakeRelease
             # or gripper enable. Actual TCP transforms are obtained later.
-            preflight = make_station(self._assembly, self.config.native_collision_profile, [np.eye(4), np.eye(4)])
-            self._configure_station_grippers(preflight)
+            with open_station(
+                self._assembly,
+                self.config.native_collision_profile,
+                [np.eye(4), np.eye(4)],
+                hardware_test_mode=self.config.native_collision_hardware_test_mode,
+            ) as preflight:
+                self._configure_station_grippers(preflight)
         self._joint_reset.prepare_connection()
         self._recording_paused = False
         self._recording_pause_error = None
@@ -1024,7 +1030,11 @@ class BiEliteCS66RT(Robot):
         if any(self._native_tools[side] is None for side in _SIDES):
             raise RuntimeError("Both native driver TCP transforms must be configured before the station layer")
         tools = [self._native_tools[side] for side in _SIDES]
-        self._station = make_station(self._assembly, profile, tools)
+        self._station = self._station_resources.enter_context(
+            open_station(
+                self._assembly, profile, tools, hardware_test_mode=self.config.native_collision_hardware_test_mode
+            )
+        )
         self._configure_station_grippers(self._station)
         self._start_station_gripper_publisher()
         pair = self._cs._native.PairedServo(
@@ -1032,7 +1042,10 @@ class BiEliteCS66RT(Robot):
         )
         self._coordinator = StationCoordinator(self._station, pair, self.config.servoj_time, self.logger)
         self._coordinator.start()
-        self.logger.info(f"Station collision layer active: {self._station.profile}")
+        self.logger.info(
+            f"Station collision layer active: {self._station.profile}, "
+            f"hardware_test_mode={self.config.native_collision_hardware_test_mode}"
+        )
 
     def _configure_station_grippers(self, station) -> None:
         for side in _SIDES:
@@ -1119,6 +1132,7 @@ class BiEliteCS66RT(Robot):
             self._station_gripper_readers.clear()
             self._coordinator = None
             self._station = None
+            self._station_resources.close()
         if thread is not None and thread.is_alive():
             raise RuntimeError("Gripper snapshot reader did not stop; backend must provide a nonblocking snapshot")
 

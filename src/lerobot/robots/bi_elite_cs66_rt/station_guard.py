@@ -1,9 +1,12 @@
 """Bind the Elite pair's final joint commands to the independent station guard."""
 
+import json
 import threading
 import time
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 
@@ -13,18 +16,34 @@ _JOINTS = (
 )
 
 
-def make_station(assembly, profile, tools):
-    from xense_roboguard import Arm, Station
+@contextmanager
+def open_station(assembly, profile, tools, *, hardware_test_mode: bool = False):
+    """Keep the effective collision profile available throughout the station session."""
+    from xense_roboguard import Arm, Station, _native
 
-    return Station(
-        urdf=assembly.urdf,
-        profile=assembly.root / "collision.json" if profile == "auto" else Path(profile),
-        defaults=assembly.viewer_joint_defaults(),
-        arms=tuple(
-            Arm(side, tuple(f"{side}_{joint}" for joint in _JOINTS), f"{side}_base_link", f"{side}_tool0", tool)
-            for side, tool in zip(SIDES, tools, strict=True)
-        ),
-    )
+    source = assembly.root / "collision.json" if profile == "auto" else Path(profile)
+    settings = json.loads(source.read_text())
+    profile_mode = settings.get("hardware_test_mode", False)
+    if type(profile_mode) is not bool:
+        raise ValueError("collision.json hardware_test_mode must be a boolean")
+    if hardware_test_mode and not hasattr(_native, "HardwareTestScene"):
+        raise RuntimeError("Rebuild xense-roboguard with ./setup_env.sh --install --elite for hardware test mode")
+    with ExitStack() as resources:
+        effective = source
+        if profile_mode != hardware_test_mode:
+            directory = resources.enter_context(TemporaryDirectory(prefix="elite-roboguard-"))
+            effective = Path(directory) / "collision.json"
+            settings["hardware_test_mode"] = hardware_test_mode
+            effective.write_text(json.dumps(settings))
+        yield Station(
+            urdf=assembly.urdf,
+            profile=effective,
+            defaults=assembly.viewer_joint_defaults(),
+            arms=tuple(
+                Arm(side, tuple(f"{side}_{joint}" for joint in _JOINTS), f"{side}_base_link", f"{side}_tool0", tool)
+                for side, tool in zip(SIDES, tools, strict=True)
+            ),
+        )
 
 
 @dataclass(frozen=True)
@@ -42,6 +61,7 @@ class StationCoordinator:
         from xense_roboguard import ArmInput, StepStatus
 
         self.guard = station.guard
+        self._awaiting_test_start = station.collision.profile.get("hardware_test_mode") is True
         self._input_type = ArmInput
         self._decisions = StepStatus
         self._pair = pair
@@ -95,6 +115,12 @@ class StationCoordinator:
         previous = [arm.previous for arm in steps]
         if self._status.error:
             return previous, True
+        if self._awaiting_test_start:
+            # Start MoveJ finishes independently per arm. Keep the first sender
+            # at its measured seed until both TCPs have reached their servo start.
+            if not all(arm.active for arm in steps):
+                return previous, True
+            self._awaiting_test_start = False
         try:
             arms = []
             for arm in steps:

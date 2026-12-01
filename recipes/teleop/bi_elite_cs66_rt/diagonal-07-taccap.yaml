@@ -166,6 +166,8 @@ robot:
   # This recipe sets no native_assembly; the simulator would load diagonal-08.
   # Set native_assembly before using `auto`.
   native_collision_profile: null
+  # Add virtual test plates above both starting TCPs; requires an enabled collision profile.
+  native_collision_hardware_test_mode: false
   # Grippers move freely; measured state updates geometry and constrains only the arms.
   # Hardware mapping confirmed by the operator: 0 = closed (0 rad), 1 = open (28.92 deg).
   # Fixed-ratio transmission gives a linear map; the other finger follows the URDF mimic.

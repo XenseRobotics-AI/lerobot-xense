@@ -110,6 +110,7 @@ class AssemblyAdapterTests(unittest.TestCase):
     def test_collision_layer_uses_the_effective_controller_tools(self):
         robot = self.make_robot("diagonal-08")
         robot.config.native_collision_profile = "auto"
+        robot.config.native_collision_hardware_test_mode = True
         expected = []
         for side, offset in (("left", 0.12), ("right", 0.21)):
             tool = np.eye(4)
@@ -127,13 +128,14 @@ class AssemblyAdapterTests(unittest.TestCase):
         # These tests isolate TCP/coordinator wiring. Measured gripper startup
         # and rejection are exercised by test_elite_gripper_collision.py.
         with (
-            patch("lerobot.robots.bi_elite_cs66_rt.bi_elite_cs66_rt.make_station") as layer,
+            patch("lerobot.robots.bi_elite_cs66_rt.bi_elite_cs66_rt.open_station") as layer,
             patch("lerobot.robots.bi_elite_cs66_rt.bi_elite_cs66_rt.StationCoordinator"),
             patch.object(robot, "_configure_station_grippers"),
             patch.object(robot, "_start_station_gripper_publisher"),
         ):
             robot._start_station_layer()
             np.testing.assert_allclose(layer.call_args.args[2], expected)
+            self.assertIs(layer.call_args.kwargs["hardware_test_mode"], True)
         robot._stop_station_layer()
 
     def test_collision_layer_rejects_unconfigured_tools(self):
@@ -153,7 +155,7 @@ class AssemblyAdapterTests(unittest.TestCase):
         robot._cs = SimpleNamespace(_native=SimpleNamespace(PairedServo=Mock()))
         with (
             patch("lerobot.robots.bi_elite_cs66_rt.bi_elite_cs66_rt.StationCoordinator") as coordinator,
-            patch("lerobot.robots.bi_elite_cs66_rt.bi_elite_cs66_rt.make_station"),
+            patch("lerobot.robots.bi_elite_cs66_rt.bi_elite_cs66_rt.open_station"),
             patch.object(robot, "_configure_station_grippers"),
             patch.object(robot, "_start_station_gripper_publisher"),
         ):
@@ -169,11 +171,11 @@ class AssemblyAdapterTests(unittest.TestCase):
 
     def test_reset_through_the_table_is_refused(self):
         pytest.importorskip("xense_roboguard")
-        from lerobot.robots.bi_elite_cs66_rt.station_guard import make_station
+        from lerobot.robots.bi_elite_cs66_rt.station_guard import open_station
 
         robot = self.make_robot("diagonal-08")
         assembly = Assembly("diagonal-08")
-        robot._station = make_station(assembly, "auto", [np.eye(4)] * 2)
+        robot._station = self.enterContext(open_station(assembly, "auto", [np.eye(4)] * 2))
         start = {side: assembly.initial_pose(side) for side in ("left", "right")}
         for side in ("left", "right"):
             robot._rtsi[side] = Mock(getActualJointPositions=Mock(return_value=start[side].tolist()))
