@@ -240,7 +240,7 @@ This step will:
 - Install the main package from `pyproject.toml`
 - Install `xensesdk` from PyPI (`xensesdk==2.1.2`)
 - Install the XenseVR PC Service daemon from its `.deb` (~116 MB, fetched from the
-  [v0.2.1 release](https://github.com/XenseRobotics-AI/XenseVR-PC-Service/releases/tag/v0.2.1)
+  [v0.2.1 release](https://github.com/XenseRobotics-AI/xensevr-pc-service/releases/tag/v0.2.1)
   into `/opt/apps/roboticsservice`; override with `XENSEVR_DEB_URL`, or point
   `XENSEVR_DEB` at a local file for offline installs) — only with `--pico4` / `--bi_pico4` or a full install
 - Build and install the SDK packages supported by `setup_env.sh`: `pyarx`, `rebot_rt`, `flexiv_rt`, `xensevr_pc_service_sdk` (built against the `.deb`'s client SDK), `xgripper`, `libpyelite` (Elite CS SDK + native Pink IK, built from its submodule), and `xense.taccap` (TacCap UMI gripper)
