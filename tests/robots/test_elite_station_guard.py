@@ -16,6 +16,7 @@ def joint_steps(previous, delta=0.0001):
             previous=list(q), candidate=(np.asarray(q) + delta).tolist(), active=True,
             lower=[-6.3] * 6, upper=[6.3] * 6, max_velocity=[1.0] * 6,
             joint_motion_limits=False, max_acceleration=[0.0] * 6, max_jerk=[0.0] * 6,
+            intercepted_translation_gap=0.0,
         )
         for q in previous
     ]
@@ -59,6 +60,25 @@ def test_failed_certification_latches_a_paired_hold(failure):
     assert adapter.status().error
     logger.warn.assert_called_once()
     station.guard.begin_tick.assert_called_once()
+
+
+def test_collision_target_gap_warns_once_per_arm_until_reanchored():
+    status = pytest.importorskip("xense_roboguard").StepStatus
+    station, logger = Mock(), Mock()
+    previous = [[0.1] * 6, [-0.2] * 6]
+    steps = joint_steps(previous)
+    adapter = StationCoordinator(station, None, 0.004, logger)
+    for decision, left, right in (
+        (status.INTERCEPTED_HOLD, 0.10225, 0),
+        (status.SAFE, 0.10225, 0),
+        (status.INTERCEPTED_HOLD, 0.11, 0.15),
+        (status.SAFE, 0, 0.15),
+        (status.INTERCEPTED_HOLD, 0.103, 0),
+    ):
+        steps[0].intercepted_translation_gap, steps[1].intercepted_translation_gap = left, right
+        station.guard.certify_step.return_value = SimpleNamespace(status=decision, q=previous)
+        assert adapter.filter_step(steps, 0.004) == (previous, decision == status.INTERCEPTED_HOLD)
+    assert [call.args[0].split()[0] for call in logger.warn.call_args_list] == ["[left]", "[right]", "[left]"]
 
 
 def test_real_station_certifies_one_dual_elite_step():

@@ -475,7 +475,9 @@ class BiEliteCS66RT(Robot):
         self._recording_pause_error = None
         self._q_start = dict.fromkeys(_SIDES)
         self._cs = _import_elite_sdk()
-        if self.config.native_collision_profile is not None and not hasattr(self._cs._native, "PairedServo"):
+        if self.config.native_collision_profile is not None and not hasattr(
+            getattr(self._cs._native, "JointStep", None), "intercepted_translation_gap"
+        ):
             raise RuntimeError("Rebuild the Elite and RoboGuard wheels with ./setup_env.sh --install --elite")
 
         try:

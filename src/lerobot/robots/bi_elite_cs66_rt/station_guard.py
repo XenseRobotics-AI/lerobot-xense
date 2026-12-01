@@ -70,11 +70,13 @@ class StationCoordinator:
         self._status = StationStatus()
         self._stop = threading.Event()
         self._worker = None
+        self._warned_target_gap = set()
 
     def start(self):
         if self._worker is not None and self._worker.is_alive():
             return
         self.guard.reset()
+        self._warned_target_gap.clear()
         self._stop.clear()
         self._status = StationStatus(running=True)
         self._worker = threading.Thread(target=self._run, name="elite-paired-servo", daemon=True)
@@ -123,7 +125,16 @@ class StationCoordinator:
             self._awaiting_test_start = False
         try:
             arms = []
-            for arm in steps:
+            for side, arm in zip(SIDES, steps, strict=True):
+                gap = arm.intercepted_translation_gap
+                if gap > 0 and side not in self._warned_target_gap:
+                    self._logger.warn(
+                        f"[{side}] Cartesian target is {gap * 1000:.1f} mm from the planned TCP after a "
+                        "collision hold. During teleop, release and re-grip to re-anchor."
+                    )
+                    self._warned_target_gap.add(side)
+                elif gap == 0:
+                    self._warned_target_gap.discard(side)
                 item = self._input_type()
                 item.active = arm.active
                 item.q = item.reference = arm.previous
