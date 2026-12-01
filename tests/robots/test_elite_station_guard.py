@@ -108,8 +108,10 @@ def test_hardware_mode_anchors_after_both_start_and_intercepts_on_bench_08(side,
         assembly, profile, tools, hardware_test_mode=True
     ) as test:
         adapter = StationCoordinator(test, None, 0.004, Mock())
+        step_size = 0.004
+        max_steps = 125  # Sweep the shoulder 0.5 rad to reach the raised plate on either arm.
         end = start.copy()
-        end[side, 1] += direction * 0.3
+        end[side, 1] += direction * step_size * max_steps
         assert normal.check_joint_path(start, end).safe
 
         # This arm is still finishing MoveJ. Using its in-flight TCP would anchor
@@ -124,18 +126,22 @@ def test_hardware_mode_anchors_after_both_start_and_intercepts_on_bench_08(side,
         assert not blocked.safe and expected_plate in blocked.pair
 
         q = start.copy()
-        for _ in range(75):
+        for _ in range(max_steps):
             steps = joint_steps(q, delta=0)
-            steps[side].candidate[1] += direction * 0.004
+            steps[side].candidate[1] += direction * step_size
             approved, hold = adapter.filter_step(steps, 0.004)
             assert not adapter.status().error
             q = np.array(approved)
             if hold:
                 break
         assert hold and adapter.status().decision == "INTERCEPTED_HOLD"
-        assert abs(q[side, 1] - start[side, 1]) < 0.3
+        assert abs(q[side, 1] - start[side, 1]) < step_size * max_steps
         # A hold resets the guard's dynamics; reset preflight still sees the same plate.
         assert expected_plate in test.check_joint_path(q, end).pair
+        steps = joint_steps(q, delta=0)
+        steps[side].candidate[1] -= direction * step_size
+        approved, hold = adapter.filter_step(steps, 0.004)
+        assert not hold and direction * (approved[side][1] - q[side, 1]) < 0
 
 
 def test_disabled_recipe_overrides_test_profile_for_one_session(tmp_path):
