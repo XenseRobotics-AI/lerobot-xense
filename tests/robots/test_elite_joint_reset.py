@@ -245,6 +245,45 @@ def test_velocity_and_angle_must_stay_settled_for_the_whole_dwell(rig):
     assert robot.get_reset_status()["state"] == "succeeded"
 
 
+def test_reset_accepts_bounded_encoder_jitter_in_both_phases(rig):
+    robot, _, feedback = rig
+    robot.config.reset_stable_dwell_s = 0.06
+    robot.config.reset_timeout_s = 1.0
+    for feed in feedback.values():
+
+        def noisy_velocity(feed=feed):
+            # Always above the 0.01 rad/s reset tolerance on at least one
+            # joint, with opposite signs on successive controller packets.
+            sign = 1 if round(feed.stamp * 100) % 2 else -1
+            return np.array([0, 0, 0, sign * 0.016, -sign * 0.013, 0])
+
+        feed.getActualJointVelocity = noisy_velocity
+        feed.q += 0.15
+    robot.reset_to_initial_position()
+    wait_for(lambda: not robot._joint_reset.active, timeout=2)
+    assert robot.get_reset_status()["state"] == "succeeded"
+    for side, feed in feedback.items():
+        np.testing.assert_array_equal(feed.q, goals_for(robot)[side])
+
+
+@pytest.mark.parametrize("failure", ["reversing", "fast_final_frames", "sustained"])
+def test_reset_rejects_motion_before_preflight(rig, failure):
+    robot, drivers, feedback = rig
+    side, feed = next(iter(feedback.items()))
+    if failure == "reversing":
+        q = feed.q.copy()
+        feed.getActualJointPositions = lambda: q + (round(feed.stamp * 100) % 2) * 0.004
+    elif failure == "fast_final_frames":
+        feed.getActualJointVelocity = lambda: np.full(6, (-1) ** round(feed.stamp * 100) * 0.05)
+    else:
+        feed.velocity[:] = 0.015  # Below the native startup limit but persistently above reset tolerance.
+    robot.reset_to_initial_position()
+    wait_for(lambda: not robot._joint_reset.active)
+    error = robot.get_reset_status()["error"]
+    assert "before station preflight" in error and side in error
+    assert all(not driver.submit_joints.called for driver in drivers.values())
+
+
 def test_preflight_rejection_is_atomic_for_pair(rig):
     robot, drivers, _ = rig
     if not isinstance(robot, BiEliteCS66RT):
@@ -588,6 +627,7 @@ def test_backwards_feedback_timestamp_fails(rig):
         {"reset_velocity_tolerance_rad_s": 0},
         {"reset_stable_dwell_s": 0},
         {"reset_feedback_timeout_s": -1},
+        {"native_max_start_joint_speed": float("nan")},
         {"reset_timeout_s": 3.1},
         {"native_configuration_margin": float("nan")},
         {"native_configuration_margin": 0},
