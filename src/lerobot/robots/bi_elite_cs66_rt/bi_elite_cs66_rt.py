@@ -673,9 +673,6 @@ class BiEliteCS66RT(Robot):
         self._joint_reset.close()
         self._q_start = dict.fromkeys(_SIDES)
         self._clear_reset_targets()
-        for cam in self.cameras.values():
-            if cam.is_connected:
-                cam.disconnect()
 
         for side in _SIDES:
             self._stop_servo_loop(side)
@@ -696,6 +693,11 @@ class BiEliteCS66RT(Robot):
                 home_error = exc
         with best_effort(self.logger, "stopping the station collision layer"):
             self._stop_station_layer()
+
+        for name, cam in self.cameras.items():
+            with best_effort(self.logger, f"releasing camera {name}"):
+                if cam.is_connected:
+                    cam.disconnect()
 
         for side in _SIDES:
             driver = self._driver[side]

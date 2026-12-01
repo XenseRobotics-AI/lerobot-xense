@@ -192,6 +192,22 @@ class PublisherTests(unittest.TestCase):
         robot._return_home_arm.assert_not_called()
         self.assertFalse(robot.is_connected)
 
+    def test_disconnect_stops_senders_and_coordinator_before_camera_teardown(self):
+        robot = self.station_robot()
+        robot._is_connected = True
+        robot._dashboard = dict.fromkeys(("left", "right"))
+        robot.config.command_timeout_ms = 100
+        events = []
+        for side, driver in robot._driver.items():
+            driver.stopServo.side_effect = lambda side=side: events.append(side)
+        robot._return_home_arm = Mock()
+        robot._coordinator.stop.side_effect = lambda: events.append("station")
+        camera = Mock(is_connected=True)
+        camera.disconnect.side_effect = lambda: events.append("camera")
+        robot.cameras = {"head": camera}
+        robot.disconnect()
+        self.assertEqual(events, ["left", "right", "station", "camera"])
+
     def test_paired_failure_keeps_the_other_arm_from_starting_its_move(self):
         robot = self.station_robot()
         robot._servo_lock = {side: threading.Lock() for side in ("left", "right")}
