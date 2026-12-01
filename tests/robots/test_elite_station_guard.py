@@ -109,7 +109,7 @@ def test_hardware_mode_anchors_after_both_start_and_intercepts_on_bench_08(side,
     ) as test:
         adapter = StationCoordinator(test, None, 0.004, Mock())
         step_size = 0.004
-        max_steps = 125  # Sweep the shoulder 0.5 rad to reach the raised plate on either arm.
+        max_steps = 65  # A 0.26 rad shoulder sweep reaches the compact plate on either arm.
         end = start.copy()
         end[side, 1] += direction * step_size * max_steps
         assert normal.check_joint_path(start, end).safe
