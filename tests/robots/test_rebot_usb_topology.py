@@ -1,4 +1,10 @@
-"""B601-only nearest-hub grouping alongside the unchanged shared discovery."""
+"""Nearest-hub grouping for two TacCaps sharing one upstream USB hub.
+
+B601 met this layout first and carried a private copy of the grouping while the
+shared discovery still used the topmost hub. That divergence is what let the same
+bug survive elsewhere; the copy is now the shared implementation, so these tests
+pin the single behaviour rather than a per-robot difference.
+"""
 
 import sys
 from logging import getLogger
@@ -10,12 +16,11 @@ from lerobot.grippers import usb_topology as topo
 from lerobot.robots.rebot_b601_rt import taccap_discovery as discovery
 
 
-def test_shared_hub_grouping_remains_at_the_top_level():
+def test_b601_reuses_the_shared_nearest_hub_grouping():
+    """There is one implementation, and B601's name is an alias for it."""
     path = "/sys/devices/usb1/1-12/1-12.2/1-12.2.4/1-12.2.4:1.0/video4linux/video4"
-    assert topo.usb_hub_and_port(path) == ("1-12", "1-12.2")
-    assert discovery.nearest_hub_and_port(path) == ("1-12.2", "1-12.2.4")
-    # Calling B601 discovery must not change later discovery for another robot.
-    assert topo.usb_hub_and_port(path) == ("1-12", "1-12.2")
+    assert discovery.nearest_hub_and_port is topo.nearest_hub_and_port
+    assert topo.nearest_hub_and_port(path) == ("1-12.2", "1-12.2.4")
 
 
 @pytest.mark.parametrize("sides", [("right",), ("left", "right")])
@@ -33,7 +38,7 @@ def test_taccap_grippers_on_a_shared_upstream_hub_keep_their_own_sensors(monkeyp
         "video6": path("3.2", "video4linux/video6"),
         "video8": path("3.4", "video4linux/video8"),
     }
-    monkeypatch.setattr(discovery, "sysfs_device_dir", lambda cls, node: nodes[node.rsplit("/", 1)[-1]])
+    monkeypatch.setattr(topo, "sysfs_device_dir", lambda cls, node: nodes[node.rsplit("/", 1)[-1]])
     # Enumeration order is deliberately unrelated to hub or finger order.
     scanned = {"GSPS01A27Z0097": 8, "GSPS01A34Z0021": 4, "GSPS01A27Z0094": 6, "GSPS01A34Z0022": 2}
     monkeypatch.setitem(

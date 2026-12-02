@@ -1,24 +1,22 @@
-"""B601 TacCap discovery for two gripper hubs sharing an upstream USB hub."""
+"""B601 TacCap discovery for two gripper hubs sharing an upstream USB hub.
 
-import os
-import re
+B601 was the first robot to meet this layout, so it grew its own copy of the
+nearest-hub grouping while the shared discovery kept using the topmost hub. That
+copy is now the shared implementation (``usb_topology.nearest_hub_and_port``);
+this module re-exports the name so existing imports keep resolving.
+"""
 
 from lerobot.grippers.camera_injection import _add_side_cameras
 from lerobot.grippers.taccap.discovery import _import_taccap, find_follower_on_side
-from lerobot.grippers.usb_topology import sysfs_device_dir, video_node
+from lerobot.grippers.usb_topology import (
+    hub_and_port_of_serial_device,
+    hub_of_video_node,
+    nearest_hub_and_port,
+    video_node,
+)
 from lerobot.utils.errors import DeviceNotConnectedError
 
-_USB_DEVICE_RE = re.compile(r"\d+-\d+(?:\.\d+)*")
-
-
-def nearest_hub_and_port(sysfs_dir: str) -> tuple[str | None, str | None]:
-    devices = [part for part in sysfs_dir.split("/") if _USB_DEVICE_RE.fullmatch(part)]
-    if not devices:
-        return None, None
-    port = devices[-1]
-    if "." not in port:
-        return port, None
-    return port.rsplit(".", 1)[0], port
+__all__ = ["inject_taccap_cameras", "nearest_hub_and_port"]
 
 
 def inject_taccap_cameras(
@@ -30,8 +28,6 @@ def inject_taccap_cameras(
     undistort_wrist=False,
     fisheye_balance=0.0,
 ):
-    # Reuse the shared SDK loader and camera settings, but keep this grouping
-    # local to B601. No monkeypatching of the shared discovery functions.
     sdk = _import_taccap()
     devices = {}
     for side in sides:
@@ -39,7 +35,7 @@ def inject_taccap_cameras(
             endpoint = find_follower_on_side(sdk, side)
         except Exception as error:
             raise DeviceNotConnectedError(f"taccap auto-discover: no {side} gripper/wrist camera found.") from error
-        hub, _ = nearest_hub_and_port(sysfs_device_dir("tty", os.path.realpath(endpoint.mcu_device)))
+        hub, _ = hub_and_port_of_serial_device(endpoint.mcu_device)
         if hub is None:
             raise RuntimeError(f"Could not resolve USB hub for {side} gripper {endpoint.firmware_sn}")
         devices[side] = (endpoint, hub)
@@ -50,7 +46,7 @@ def inject_taccap_cameras(
 
         for serial, camera_id in Sensor.scanSerialNumber().items():
             node = video_node(camera_id)
-            hub, port = nearest_hub_and_port(sysfs_device_dir("video4linux", node))
+            hub, port = hub_of_video_node(node)
             if hub is not None:
                 by_hub.setdefault(hub, []).append((port or node, serial))
 

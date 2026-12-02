@@ -47,24 +47,24 @@ HAS_ELITE = find_spec("libpyelite") is not None
         # Observed shapes: a gripper MCU behind a hub, and a camera two levels down.
         ("/sys/devices/pci0000:00/0000:00:14.0/usb3/3-1/3-1.1/3-1.1:1.2/tty/ttyACM1", "3-1", "3-1.1"),
         ("/sys/devices/pci0000:80/0000:80:14.0/usb3/3-7/3-7.4/3-7.4:1.0/video4linux/video6", "3-7", "3-7.4"),
-        # Deeper nesting still reports the TOP hub — that is what groups one arm.
-        ("/sys/devices/pci0000:00/usb1/1-3/1-3.2/1-3.2.4/1-3.2.4:1.0/video4linux/video9", "1-3", "1-3.2"),
+        # Deeper nesting reports the hub the device is *directly* attached to, not
+        # the topmost one: with two grippers behind one dock, the dock is shared
+        # and cannot tell the arms apart.
+        ("/sys/devices/pci0000:00/usb1/1-3/1-3.2/1-3.2.4/1-3.2.4:1.0/video4linux/video9", "1-3.2", "1-3.2.4"),
         # Straight into a root port, no intervening hub: the root port itself is
-        # the group token, and there is no sub-port to order by. Devices sharing a
-        # root port would therefore group together — fine here, because a gripper
-        # arm is only ever anchored via its own hub.
+        # the group token, and there is no sub-port to order by.
         ("/sys/devices/pci0000:00/usb2/2-4/2-4:1.0/video4linux/video0", "2-4", None),
     ],
 )
-def test_usb_hub_and_port_parsing(sysfs, hub, port):
-    got_hub, got_port = topo.usb_hub_and_port(sysfs)
+def test_nearest_hub_and_port_parsing(sysfs, hub, port):
+    got_hub, got_port = topo.nearest_hub_and_port(sysfs)
     assert got_hub == hub
     if port is None:
         assert got_port is None
     else:
         # The port token must start at the hub — otherwise devices on different
         # arms could be ordered against each other.
-        assert got_port is not None and got_port.startswith(hub)
+        assert got_port is not None and got_port.startswith(hub + ".")
 
 
 @pytest.mark.parametrize(
@@ -102,7 +102,7 @@ FAKE_VIDEO_NAMES = {
 @pytest.fixture
 def fake_topology(monkeypatch):
     """Patch the two enumerations and the sysfs walk with the layout above."""
-    monkeypatch.setattr(topo, "hub_of_video_node", lambda node: topo.usb_hub_and_port(FAKE_SYSFS[node]))
+    monkeypatch.setattr(topo, "hub_of_video_node", lambda node: topo.nearest_hub_and_port(FAKE_SYSFS[node]))
 
     class _Sensor:
         @staticmethod
@@ -136,6 +136,158 @@ def test_video_names_grouped_by_hub(fake_topology):
     assert by_hub["3-8"] == [("/dev/video2", "Some USB webcam")], (
         "a device on a root port has no hub token; it must fall back to its node rather than being grouped with an arm"
     )
+
+
+# ── Two grippers behind one dock ────────────────────────────────────────────
+#
+# Bench topology (real sysfs paths, 2026-12-02): both TacCaps hang off a single
+# USB-C dock. The dock (3-2) exposes one internal hub per gripper (3-2.1 /
+# 3-2.4), and each of those carries that gripper's MCU, wrist camera and two
+# GSPS sensors. The dock is the *top* hub for all eight devices, so grouping by
+# the top hub hands each side all four sensors — and since two of them are
+# odd-numbered, the finger split collides and discovery refuses to build a
+# schema. Grouping must use the hub each device is directly attached to.
+
+_DOCK_ROOT = "/sys/devices/pci0000:80/0000:80:14.0/usb3/3-2"
+DOCK_LEFT_HUB = f"{_DOCK_ROOT}/3-2.4"
+DOCK_RIGHT_HUB = f"{_DOCK_ROOT}/3-2.1"
+
+DOCK_MCU_LEFT = "/dev/serial/by-id/usb-1a86_USB_Dual_Serial_5C96086016-if02"
+DOCK_MCU_RIGHT = "/dev/serial/by-id/usb-1a86_USB_Dual_Serial_5C96086119-if02"
+
+# (dev_class, node basename) -> sysfs device dir
+DOCK_SYSFS = {
+    ("tty", "usb-1a86_USB_Dual_Serial_5C96086016-if02"): f"{DOCK_LEFT_HUB}/3-2.4.1/3-2.4.1:1.2",
+    ("tty", "usb-1a86_USB_Dual_Serial_5C96086119-if02"): f"{DOCK_RIGHT_HUB}/3-2.1.1/3-2.1.1:1.2",
+    # left gripper: odd 0041 + even 0042; right gripper: odd 0043 + even 0044
+    ("video4linux", "video10"): f"{DOCK_LEFT_HUB}/3-2.4.4/3-2.4.4:1.0/video4linux/video10",
+    ("video4linux", "video11"): f"{DOCK_LEFT_HUB}/3-2.4.2/3-2.4.2:1.0/video4linux/video11",
+    ("video4linux", "video12"): f"{DOCK_RIGHT_HUB}/3-2.1.4/3-2.1.4:1.0/video4linux/video12",
+    ("video4linux", "video13"): f"{DOCK_RIGHT_HUB}/3-2.1.2/3-2.1.2:1.0/video4linux/video13",
+    # wrist cameras, needed by the serial-gripper sweep
+    ("video4linux", "video14"): f"{DOCK_LEFT_HUB}/3-2.4.3/3-2.4.3:1.0/video4linux/video14",
+    ("video4linux", "video15"): f"{DOCK_RIGHT_HUB}/3-2.1.3/3-2.1.3:1.0/video4linux/video15",
+}
+
+# scanSerialNumber() -> {serial: cam id}; enumeration order unrelated to ports.
+DOCK_TACTILE = {
+    "GSPS01A45A0042": 11,
+    "GSPS01A45A0043": 12,
+    "GSPS01A45A0041": 10,
+    "GSPS01A45A0044": 13,
+}
+DOCK_VIDEO_NAMES = {
+    "GSPS01A45A0041": ["/dev/video10"],
+    "GSPS01A45A0042": ["/dev/video11"],
+    "GSPS01A45A0043": ["/dev/video12"],
+    "GSPS01A45A0044": ["/dev/video13"],
+    "XCA45A0017s": ["/dev/video14"],
+    "XCA45A0018s": ["/dev/video15"],
+}
+
+
+@pytest.fixture
+def dock_topology(monkeypatch):
+    """Patch the sysfs walk (the real token logic still runs) plus both SDKs."""
+    import os
+    import sys
+
+    monkeypatch.setattr(
+        topo, "sysfs_device_dir", lambda cls, node: DOCK_SYSFS[(cls, node.rsplit("/", 1)[-1])]
+    )
+    # On a bench the by-id symlinks resolve to /dev/ttyACM*, so realpath() would
+    # leak the host's current numbering into the fixture. Pin the two fake
+    # symlinks to themselves and let every other path through unchanged.
+    real_realpath = os.path.realpath
+
+    def _pinned_realpath(path, *args, **kwargs):
+        if path in (DOCK_MCU_LEFT, DOCK_MCU_RIGHT):
+            return path
+        return real_realpath(path, *args, **kwargs)
+
+    monkeypatch.setattr(os.path, "realpath", _pinned_realpath)
+    monkeypatch.setitem(
+        sys.modules,
+        "xensesdk",
+        type("M", (), {"Sensor": type("S", (), {"scanSerialNumber": staticmethod(lambda: dict(DOCK_TACTILE))})}),
+    )
+    monkeypatch.setattr(
+        "lerobot.cameras.opencv.camera_opencv._parse_v4l2_devices",
+        lambda: dict(DOCK_VIDEO_NAMES),
+    )
+
+
+def test_devices_behind_a_shared_dock_group_by_their_nearest_hub(dock_topology):
+    """The dock is not the grouping unit — the per-gripper hub in front of it is."""
+    by_hub = topo.tactile_sns_by_hub()
+    assert set(by_hub) == {"3-2.4", "3-2.1"}, (
+        f"grouped by the shared dock instead of each gripper's own hub: {sorted(by_hub)}"
+    )
+    assert [sn for _, sn in by_hub["3-2.4"]] == ["GSPS01A45A0042", "GSPS01A45A0041"]  # 3-2.4.2 < 3-2.4.4
+    assert [sn for _, sn in by_hub["3-2.1"]] == ["GSPS01A45A0044", "GSPS01A45A0043"]
+
+
+def test_taccap_discovery_behind_a_shared_dock_keeps_sides_apart(dock_topology, monkeypatch):
+    """Regression: each side must get its own two pads, one odd and one even."""
+    from types import SimpleNamespace
+
+    from lerobot.grippers.taccap import discovery as td
+
+    sdk = SimpleNamespace(
+        Role=SimpleNamespace(Follower="s"),
+        find_left=lambda role=None: SimpleNamespace(
+            firmware_sn="TCGU01A45A0017s", mcu_device=DOCK_MCU_LEFT
+        ),
+        find_right=lambda role=None: SimpleNamespace(
+            firmware_sn="TCGU01A45A0018s", mcu_device=DOCK_MCU_RIGHT
+        ),
+        parse_serial=lambda sn: SimpleNamespace(product="TCGU01"),
+    )
+    monkeypatch.setattr(td, "_import_taccap", lambda: sdk)
+
+    found = td.discover_taccap_sides()
+
+    assert found["left"].tactile_sns == ["GSPS01A45A0042", "GSPS01A45A0041"]
+    assert found["right"].tactile_sns == ["GSPS01A45A0044", "GSPS01A45A0043"]
+    assert found["left"].wrist_camera_name == "XCA45A0017s"
+    assert found["right"].wrist_camera_name == "XCA45A0018s"
+
+
+def test_shared_dock_injection_yields_one_tactile_key_per_finger(dock_topology, monkeypatch):
+    """The end-to-end failure the operator hit: this used to raise ValueError."""
+    from logging import getLogger
+    from types import SimpleNamespace
+
+    from lerobot.grippers.camera_injection import inject_taccap_cameras
+    from lerobot.grippers.taccap import discovery as td
+
+    sdk = SimpleNamespace(
+        Role=SimpleNamespace(Follower="s"),
+        find_left=lambda role=None: SimpleNamespace(
+            firmware_sn="TCGU01A45A0017s", mcu_device=DOCK_MCU_LEFT
+        ),
+        find_right=lambda role=None: SimpleNamespace(
+            firmware_sn="TCGU01A45A0018s", mcu_device=DOCK_MCU_RIGHT
+        ),
+        parse_serial=lambda sn: SimpleNamespace(product="TCGU01"),
+    )
+    monkeypatch.setattr(td, "_import_taccap", lambda: sdk)
+
+    cameras: dict = {}
+    mcu = inject_taccap_cameras(
+        cameras, sides=("left", "right"), enable_tactile=True, logger=getLogger(__name__)
+    )
+
+    assert mcu == {"left": DOCK_MCU_LEFT, "right": DOCK_MCU_RIGHT}
+    touching = {k: v.serial_number for k, v in cameras.items() if "tactile" in k}
+    assert touching == {
+        "left_tactile_left": "GSPS01A45A0041",
+        "left_tactile_right": "GSPS01A45A0042",
+        "right_tactile_left": "GSPS01A45A0043",
+        "right_tactile_right": "GSPS01A45A0044",
+    }
+    assert cameras["left_wrist"].index_or_path == "XCA45A0017s"
+    assert cameras["right_wrist"].index_or_path == "XCA45A0018s"
 
 
 # ── The wrist-camera inference ──────────────────────────────────────────────

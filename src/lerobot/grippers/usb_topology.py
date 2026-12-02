@@ -14,7 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Group USB devices by the hub they sit behind.
+"""Group USB devices by the hub they are directly attached to.
 
 Both gripper families wire one arm's devices — the gripper's own serial device,
 its wrist camera, and its two visuotactile sensors — behind a single per-side USB
@@ -22,10 +22,18 @@ hub. That shared hub is what lets a driver work out which camera belongs to whic
 arm without any serial number written into a config: resolve the side from the
 gripper (authoritative), read its hub, and claim everything else on that hub.
 
+**The grouping unit is the hub directly in front of the device, not the topmost
+hub on the bus.** Those coincide on a bench where each gripper plugs into a host
+port, which is why the coarser rule held for so long, but they diverge the moment
+both grippers hang off one USB-C dock: the dock becomes every device's top hub,
+so both sides claim all four visuotactile sensors. Two odd-numbered serials then
+land on the same finger and discovery refuses to build a schema. See
+``nearest_hub_and_port``.
+
 This module holds the robot-agnostic half of that: sysfs walking, hub/port token
 extraction, and the two enumerations (visuotactile sensors via xensesdk, video
-devices via v4l2-ctl) keyed by hub. Which device anchors a side is the caller's
-business — see ``taccap_discovery`` (firmware SN) and ``serial_discovery``
+devices via v4l2-ctl) keyed by nearest hub. Which device anchors a side is the
+caller's business — see ``taccap_discovery`` (firmware SN) and ``serial_discovery``
 (board-SN parity).
 
 Everything here is read-only inspection of /sys and /dev; nothing opens a device.
@@ -38,11 +46,11 @@ from lerobot.utils.robot_utils import get_logger
 
 logger = get_logger("UsbTopology")
 
-# sysfs path like ".../usb1/1-3/1-3.1/1-3.1:1.2/tty/ttyACM1" — the top hub token
-# ("1-3") groups every device physically behind one hub, and the full port token
-# ("1-3.1") orders devices within that hub.
-_HUB_RE = re.compile(r"/usb\d+/(\d+-\d+)/")
-_PORT_RE = re.compile(r"/(\d+-\d+(?:\.\d+)+)/")
+# A sysfs path carries one token per USB device in the chain, e.g.
+#   .../usb3/3-2/3-2.4/3-2.4.1/3-2.4.1:1.2/tty/ttyACM3
+# The interface ("3-2.4.1:1.2") and the PCI address ("0000:80:14.0") both fail the
+# fullmatch on purpose: only the device tokens survive, ordered root-first.
+_USB_DEVICE_RE = re.compile(r"\d+-\d+(?:\.\d+)*")
 
 
 def sysfs_device_dir(dev_class: str, node: str) -> str:
@@ -50,12 +58,28 @@ def sysfs_device_dir(dev_class: str, node: str) -> str:
     return os.path.realpath(f"/sys/class/{dev_class}/{os.path.basename(node)}/device")
 
 
-def usb_hub_and_port(sysfs_dir: str) -> tuple[str | None, str | None]:
-    """Extract the USB hub token (e.g. '1-3') and full port token (e.g. '1-3.2')."""
-    padded = sysfs_dir + "/"
-    hub = _HUB_RE.search(padded)
-    port = _PORT_RE.search(padded)
-    return (hub.group(1) if hub else None, port.group(1) if port else None)
+def usb_device_tokens(sysfs_dir: str) -> list[str]:
+    """USB device tokens on ``sysfs_dir``, root-first (e.g. ``['3-2', '3-2.4', '3-2.4.1']``)."""
+    return [part for part in sysfs_dir.split("/") if _USB_DEVICE_RE.fullmatch(part)]
+
+
+def nearest_hub_and_port(sysfs_dir: str) -> tuple[str | None, str | None]:
+    """The hub a device is *directly* attached to, and the device's own port token.
+
+    This is the grouping unit, and it has to be the nearest hub rather than the
+    topmost one. With each gripper on its own host port the two are the same and
+    the distinction is invisible; with both grippers behind one USB-C dock the
+    dock is the topmost token for all eight devices, so every side would claim
+    every sensor. The leaf token is the device itself, so a device hanging on a
+    root port (``2-4``) has no separate hub and no port to order by.
+    """
+    devices = usb_device_tokens(sysfs_dir)
+    if not devices:
+        return None, None
+    port = devices[-1]
+    if "." not in port:
+        return port, None
+    return port.rsplit(".", 1)[0], port
 
 
 def video_node(cam) -> str:
@@ -85,20 +109,29 @@ def usb_vid_pid(device: str) -> tuple[str, str] | None:
     return None
 
 
-def hub_of_serial_device(device: str) -> str | None:
-    """USB hub token behind which a serial device (tty) sits.
+def hub_and_port_of_serial_device(device: str) -> tuple[str | None, str | None]:
+    """(nearest hub, port) tokens for a serial device (tty).
 
     ``device`` may be a /dev/serial/by-id symlink or a /dev/ttyUSB*, /dev/ttyACM*
     path; symlinks are resolved first.
     """
     tty = os.path.realpath(device)
-    hub, _ = usb_hub_and_port(sysfs_device_dir("tty", tty))
-    return hub
+    return nearest_hub_and_port(sysfs_device_dir("tty", tty))
+
+
+def hub_of_serial_device(device: str) -> str | None:
+    """Nearest USB hub token behind which a serial device (tty) sits.
+
+    Kept as the hub-only view of :func:`hub_and_port_of_serial_device`; a side is
+    anchored by its hub, but the port is what disambiguates two grippers sharing
+    one upstream dock.
+    """
+    return hub_and_port_of_serial_device(device)[0]
 
 
 def hub_of_video_node(node: str) -> tuple[str | None, str | None]:
-    """(hub, port) tokens for a /dev/videoN node."""
-    return usb_hub_and_port(sysfs_device_dir("video4linux", node))
+    """(nearest hub, port) tokens for a /dev/videoN node."""
+    return nearest_hub_and_port(sysfs_device_dir("video4linux", node))
 
 
 def tactile_sns_by_hub() -> dict[str, list[tuple[str, str]]]:
