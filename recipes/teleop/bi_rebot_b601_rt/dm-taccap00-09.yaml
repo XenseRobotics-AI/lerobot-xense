@@ -18,7 +18,7 @@ robot:
   cameras:
     head:
       type: intelrealsense
-      serial_number_or_name: "249322063436" # Platform 09 D415; serial reported by librealsense
+      serial_number_or_name: "021422060263" # Platform 09 D415; serial reported by librealsense
       fps: 30
       width: 640
       height: 480
