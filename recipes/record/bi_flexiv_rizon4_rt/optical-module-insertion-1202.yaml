@@ -1,0 +1,88 @@
+# Record recipe — bimanual Flexiv Rizon4 RT (forward mount, bench 06) + Bi-Pico4.
+#   lerobot-record --config_path=recipes/record/bi_flexiv_rizon4_rt/optical-module-insertion-1202.yaml
+#
+# Self-contained: this file carries both the bench hardware and the run's tuning.
+# Anything not listed uses the dataclass default.
+#
+# Gripper variant: xgripper. The sibling assemble_box-taccap.yaml is the same bench
+# with the other gripper family — the two differ only in `gripper:`.
+
+robot:
+  type: bi_flexiv_rizon4_rt
+
+  # ── Bench hardware (forward-06) ─────────────────────────────────────────────
+  # Joint angles are in DEGREES (J1..J7), the units flexiv_rt takes.
+  # Only the head is pinned: both gripper backends sniff their own wrist +
+  # tactile cameras off the gripper's USB hub at connect.
+  left_robot_sn: Rizon4-063423
+  right_robot_sn: Rizon4-062855
+  # Joint angles in DEGREES (J1..J7), the units flexiv_rt takes.
+  left_start_position_degree: [16.18, -26.29, -3.84, 114.0, 10.66, 84.24, 27.56]
+  right_start_position_degree: [31.91, -26.72, -27.42, 122.58, -13.93, 89.42, -1.31]
+  left_home_position_degree: [16.18, -26.29, -3.84, 114.0, 10.66, 84.24, 27.56]
+  right_home_position_degree: [31.91, -26.72, -27.42, 122.58, -13.93, 89.42, -1.31]
+  cameras:
+    head:
+      type: intelrealsense
+      serial_number_or_name: "135522074323"
+      fps: 30
+      width: 640
+      height: 480
+      warmup_s: 1
+      use_depth: false
+    # Wrist + tactile are discovered off each gripper's USB hub at connect
+    # (gripper.auto_discover_cameras). What this bench had when the pins were
+    # removed, for cross-checking the first discovery run:
+    #   left_tactile_left: OG001323
+    #   left_tactile_right: OG001324
+    #   left_wrist: XC000035
+    #   right_tactile_left: OG001325
+    #   right_tactile_right: OG001326
+    #   right_wrist: XC000036
+
+  # ── Control ─────────────────────────────────────────────────────────────────
+  use_force: false
+  log_level: INFO
+  # ── Gripper ── One block for both arms; `side` is stamped per arm at build time.
+  # Both grippers -> XenseSerialGripper over USB serial (no IP / MAC / network).
+  # Neither port nor sn is pinned: parity discovery reads each board's SN and
+  # resolves the side from it, which then anchors the camera sniff above.
+  gripper:
+    type: taccap_follower
+    auto_discover_cameras: true
+    enable_tactile: true
+    # ── Wrist fisheye rectification ── the intrinsics live in THIS gripper's MCU
+    # flash, so the switch travels with the gripper. Needs auto_discover_cameras
+    # on (it is applied to the wrist camera as it is discovered); a recipe that
+    # pins cameras by hand sets `undistort:` on the wrist camera block instead.
+    # An uncalibrated unit falls back to the SDK's shared reference intrinsics
+    # with a warning — close, but not this unit's.
+    undistort_wrist: false
+    # fisheye_balance: 0.0                # 0 = calibrated focal length; 1 = 0.70x, widest FOV
+    require_calibrated: true
+    init_open: true
+    # Everything else worth tuning, at its default — uncomment to change.
+    # side: left                          # stamped automatically per arm — do not set here
+    # mcu_device: null                    # explicit MCU path; the arm fills this from discovery
+  left_use_gripper: true
+  right_use_gripper: true
+
+teleop:
+  type: bi_pico4
+  pos_sensitivity: 1.0
+  ori_sensitivity: 1.0
+
+dataset:
+  repo_id: Xense/optical-module-insertion-1202
+  single_task: " Pick up the optical module with the left hand, and insert it into the network port with the right hand."
+  fps: 30 # must equal teleop fps
+  episode_time_s: 600
+  reset_time_s: 120
+  num_episodes: 5
+  video: true
+  push_to_hub: false
+
+# ── Record loop (top level) ──
+display_data: false
+resume: false
+
