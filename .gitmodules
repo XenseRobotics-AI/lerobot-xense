@@ -1,15 +1,15 @@
 [submodule "third_party/ARX5_SDK"]
 	path = third_party/ARX5_SDK
-	url = git@github.com:XenseRobotics-AI/ARX5_SDK.git
+	url = git@github.com:XenseRobotics-AI/arx5-sdk.git
 [submodule "third_party/libpyflexiv"]
 	path = third_party/libpyflexiv
 	url = git@github.com:XenseRobotics-AI/libpyflexiv.git
 [submodule "third_party/XGripper"]
 	path = third_party/XGripper
-	url = git@github.com:XenseRobotics-AI/XGripper.git
+	url = git@github.com:XenseRobotics-AI/xgripper.git
 [submodule "third_party/taccap-gripper"]
 	path = third_party/taccap-gripper
-	url = git@github.com:XenseRobotics-AI/TacCap-Gripper.git
+	url = git@github.com:XenseRobotics-AI/taccap-gripper.git
 [submodule "third_party/libpyrebot"]
 	path = third_party/libpyrebot
 	url = git@github.com:XenseRobotics-AI/libpyrebot.git
