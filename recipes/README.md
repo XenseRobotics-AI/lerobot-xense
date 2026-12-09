@@ -35,7 +35,7 @@ lerobot-teleoperate --config_path=recipes/teleop/bi_elite_cs66_rt/diagonal-08-ta
 The same override works with `lerobot-record` and its TacCap recipes. The switch
 defaults to `false` and requires an enabled `native_collision_profile`.
 Once both servos start, RoboGuard places a fixed virtual plate above each
-starting TCP, with the near face 10 cm from the TCP. An upward servo command
+starting TCP, with the near face 15 cm from the TCP. An upward servo command
 toward a plate exercises collision interception. Reset preflight uses the same
 plates. Startup and disconnect MoveJ use the Elite controller's native checks.
 
