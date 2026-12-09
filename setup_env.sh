@@ -979,11 +979,12 @@ install_taccap() {
 
 install_elite() {
     local elite_dir="$PROJECT_ROOT/third_party/libpyelite"
-    if [[ ! -f "$elite_dir/vendor/elite_cs_sdk/CMakeLists.txt" ]]; then
-        echo "Run: git submodule update --init --recursive third_party/libpyelite"
+    local guard_dir="$PROJECT_ROOT/third_party/xense-roboguard"
+    if [[ ! -f "$elite_dir/vendor/elite_cs_sdk/CMakeLists.txt" || ! -f "$guard_dir/pyproject.toml" ]]; then
+        echo "Run: git submodule update --init --recursive third_party/libpyelite third_party/xense-roboguard"
         return 1
     fi
-    echo "Building libpyelite (native Pink IK + Elite SDK)"
+    echo "Building libpyelite (native Pink IK + Elite SDK) and xense-roboguard"
     # Isolated build dependencies must not overwrite conda-owned build tools.
     # A fresh directory prevents accidentally installing an older cached wheel.
     local elite_wheel_dir
@@ -991,21 +992,13 @@ install_elite() {
     # Subshell so the EXIT trap removes the wheel directory on every path out.
     (
         trap 'rm -rf "$elite_wheel_dir"' EXIT
-        python -m pip wheel "$elite_dir" --no-deps -w "$elite_wheel_dir" || exit 1
-        elite_wheels=("$elite_wheel_dir"/libpyelite-*.whl)
-        if [[ ${#elite_wheels[@]} -ne 1 || ! -f "${elite_wheels[0]}" ]]; then
-            echo "[elite] ERROR: expected one wheel under $elite_wheel_dir"
-            exit 1
-        fi
-        # libpyelite's only runtime deps are pin==4.1.0 (cmeel wheels, owned by
-        # uv alone) and numpy (conda-owned, already pinned). Install pin
-        # explicitly -- keep it in sync with third_party/libpyelite/pyproject.toml
-        # -- and the wheel with --no-deps, so this resolution can never move a
-        # conda-owned package (see check_conda_uv_consistency).
+        python -m pip wheel "$elite_dir" "$guard_dir" --no-deps -w "$elite_wheel_dir" || exit 1
+        # Both packages use the same cmeel Pinocchio runtime and conda-owned numpy.
         uv pip install "pin==4.1.0" || exit 1
-        uv pip install --no-deps --reinstall-package libpyelite "${elite_wheels[0]}" || exit 1
+        uv pip install --no-deps --reinstall-package libpyelite --reinstall-package xense-roboguard \
+            "$elite_wheel_dir"/libpyelite-*.whl "$elite_wheel_dir"/xense_roboguard-*.whl || exit 1
     ) || return 1
-    python -c 'import libpyelite; print(libpyelite.__version__, libpyelite.IK_BACKEND)'
+    python -c 'import libpyelite; from libpyelite._native import PairedServo; from xense_roboguard import Station, StepStatus; print(libpyelite.IK_BACKEND, Station)'
 }
 
 # ── Hardware module: SpaceMouse ───────────────────────────────────────────────
@@ -1121,7 +1114,7 @@ Usage: ./setup_env.sh --install [hardware selectors]
 Per-hardware-family selectors (arms auto-include the xense gripper stack):
   --rebot,   --bi_rebot      reBot B601 DM/RS    (add --taccap for TacCap)
   --flexiv,  --bi_flexiv     Flexiv Rizon4 RT    (+ xense)
-  --elite,   --bi_elite      Elite CS66 RT       (+ xense)
+  --elite,   --bi_elite      Elite CS66 RT       (+ xense, xense-roboguard)
   --taccap,  --bi_taccap     TacCap gripper      (+ xense)
   --xense                    Xense tactile sensors + XGripper serial gripper
   --arx5,    --bi_arx5       ARX5 arm
@@ -1284,7 +1277,7 @@ USAGE
     if is_sel pico4;      then ( install_pico4 ) || echo "[WARN] pico4 installation skipped or failed (see above)"; fi
     if is_sel xense;      then install_xense     || echo "[WARN] xense installation skipped or failed (see above)"; fi
     if is_sel taccap;     then install_taccap    || echo "[WARN] taccap installation skipped or failed (see above)"; fi
-    if is_sel elite;      then install_elite     || echo "[WARN] elite installation skipped or failed (see above)"; fi
+    if is_sel elite;      then install_elite     || exit 1; fi
     if is_sel spacemouse; then install_spacemouse || echo "[WARN] spacemouse installation skipped or failed (see above)"; fi
     if is_sel dynamixel;  then install_dynamixel  || echo "[WARN] dynamixel-sdk installation skipped or failed (see above)"; fi
 
@@ -1305,7 +1298,8 @@ USAGE
     if is_sel xense;     then _VERIFY_LINES+=$'\n''xgripper|import importlib.metadata as M, xgripper; print("v"+M.version("xgripper"), "->", xgripper.__file__)'; fi
     if is_sel xense;     then _VERIFY_LINES+=$'\n''xensesdk flash|from xensesdk.flash.linux_backend import LinuxFlashBackend; print("available" if LinuxFlashBackend().available else "NOT available")'; fi
     if is_sel taccap;    then _VERIFY_LINES+=$'\n''taccap-gripper|import importlib.metadata as M, xense.taccap; print("v"+M.version("taccap-gripper"), "->", xense.taccap.__file__)'; fi
-    if is_sel elite;     then _VERIFY_LINES+=$'\n''libpyelite|import libpyelite; print(libpyelite.__version__, libpyelite.IK_BACKEND)'; fi
+    if is_sel elite;     then _VERIFY_LINES+=$'\n''libpyelite|import libpyelite; from libpyelite._native import PairedServo; print(libpyelite.__version__, libpyelite.IK_BACKEND)'; fi
+    if is_sel elite;     then _VERIFY_LINES+=$'\n''xense-roboguard|from xense_roboguard import Station, StepStatus; print(Station.__module__)'; fi
     if is_sel dynamixel; then _VERIFY_LINES+=$'\n''dynamixel_sdk|import importlib.metadata as M, dynamixel_sdk; print("v"+M.version("dynamixel_sdk"), "->", dynamixel_sdk.__file__)'; fi
 
     _VERIFY_FAIL=0

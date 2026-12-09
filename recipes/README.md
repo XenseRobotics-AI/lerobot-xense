@@ -22,6 +22,23 @@ lerobot-record --config_path=recipes/record/bi_elite_cs66_rt/test-xgripper.yaml 
 lerobot-teleoperate --config_path=recipes/teleop/bi_elite_cs66_rt/diagonal-08-xgripper.yaml --dryrun=true
 ```
 
+### Elite collision testing on hardware
+
+The bench-08 TacCap recipe enables station collision checking. For a single
+hardware test session, run:
+
+```bash
+lerobot-teleoperate --config_path=recipes/teleop/bi_elite_cs66_rt/diagonal-08-taccap.yaml \
+    --robot.native_collision_hardware_test_mode=true
+```
+
+The same override works with `lerobot-record` and its TacCap recipes. The switch
+defaults to `false` and requires an enabled `native_collision_profile`.
+Once both servos start, RoboGuard places a fixed virtual plate above each
+starting TCP, with the near face 15 cm from the TCP. An upward servo command
+toward a plate exercises collision interception. Reset preflight uses the same
+plates. Startup and disconnect MoveJ use the Elite controller's native checks.
+
 ## Layout
 
 Split by CLI, then by robot type:

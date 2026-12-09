@@ -198,7 +198,7 @@ def run_cartesian_teleop_loop(
             reset_display_cleared = False
             try:
                 policy.resync(robot, teleop)
-                logger.info("Teleop synced to robot pose after reset complete")
+                logger.info("Teleop synced to measured robot pose after reset")
             except Exception as e:
                 logger.error(f"Failed to sync teleop after reset: {e}")
             _sleep_to_fps(loop_start, fps)

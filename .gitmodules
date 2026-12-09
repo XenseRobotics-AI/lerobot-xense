@@ -16,3 +16,6 @@
 [submodule "third_party/libpyelite"]
 	path = third_party/libpyelite
 	url = git@github.com:XenseRobotics-AI/libpyelite.git
+[submodule "third_party/xense-roboguard"]
+	path = third_party/xense-roboguard
+	url = git@github.com:XenseRobotics-AI/xense-roboguard.git

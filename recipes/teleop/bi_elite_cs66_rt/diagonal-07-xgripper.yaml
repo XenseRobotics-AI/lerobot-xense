@@ -1,6 +1,6 @@
 # Teleop recipe — bimanual Elite CS66 RT (diagonal mount, bench 07) + Bi-Pico4.
 # Self-contained: this file carries both the bench hardware and the run's tuning.
-#   lerobot-teleoperate --config_path=recipes/teleop/bi_elite_cs66_rt/diagonal-07-taccap.yaml
+#   lerobot-teleoperate --config_path=recipes/teleop/bi_elite_cs66_rt/diagonal-07-xgripper.yaml
 #
 # Anything not listed uses the dataclass default. diagonal-07 and diagonal-08 are
 # identical setups, so the guard params below are kept in lockstep with
@@ -162,6 +162,8 @@ robot:
   # XGripper is retired; Elite collision checking supports TacCap followers only.
   # Keep collision checking disabled: no matching XGripper geometry/calibration is provided.
   native_collision_profile: null
+  # Add virtual test plates above both starting TCPs; requires an enabled collision profile.
+  native_collision_hardware_test_mode: false
   # Joint-current contact stop (any link). Off until its thresholds are tuned on
   # the bench; see third_party/libpyelite/examples/contact_monitor.json.
   native_contact_monitor: null

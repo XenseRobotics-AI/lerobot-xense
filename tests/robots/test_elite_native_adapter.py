@@ -290,6 +290,8 @@ def test_bimanual_recipes_decode_with_native_safety(path):
     values = yaml.safe_load(path.read_text())["robot"]
     values.pop("type")
     config = draccus.decode(BiEliteCS66RTConfig, values)
+    assert values["native_collision_hardware_test_mode"] is False
+    assert config.native_collision_hardware_test_mode is False
     assert (config.max_lin_speed, config.max_ang_speed) == (0.25, 1.0)
     assert config.native_cartesian_motion_limits
     assert config.native_joint_motion_limits
@@ -366,3 +368,8 @@ def test_a_libpyelite_without_the_tolerance_field_says_to_rebuild():
     native.ik, native.planner = SimpleNamespace(), SimpleNamespace()
     with pytest.raises(RuntimeError, match="rebuild it"):
         _configure_native_driver(native, EliteCS66RTConfig(), None)
+
+
+def test_hardware_test_mode_requires_collision_checking():
+    with pytest.raises(ValueError, match="requires an enabled native_collision_profile"):
+        BiEliteCS66RTConfig(native_collision_hardware_test_mode=True)

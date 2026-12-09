@@ -185,9 +185,11 @@ class BiEliteCS66RTConfig(RobotConfig):
     native_contact_monitor: dict | None = None
     # Collision avoidance (table, stand, self, other arm): null, "auto" (the
     # assembly's collision.json) or a path. Needs native_assembly; the robot then
-    # runs both arms through the same StationGuard as libpyelite.sim.
+    # filters paired servo steps through RoboGuard and preflights joint resets.
     # Hardware collision checking supports TacCap followers only, not retired XGrippers.
     native_collision_profile: str | None = None
+    # Add RoboGuard's two virtual test plates above the initial TCPs for this session.
+    native_collision_hardware_test_mode: bool = False
     # Actual sensor opening -> URDF driver coordinate calibration, per side.
     # {left: {left_tool_taccap_right_finger_joint: [[opening, rad], ...]}, right: {...}}
     # Must be measured; URDF limits do not establish motor/finger gearing.
@@ -335,6 +337,10 @@ class BiEliteCS66RTConfig(RobotConfig):
             raise ValueError("native_model_path and native_assembly are mutually exclusive")
         if self.native_collision_profile is not None and self.native_assembly is None:
             raise ValueError("native_collision_profile needs native_assembly (the station the profile models)")
+        if type(self.native_collision_hardware_test_mode) is not bool:
+            raise ValueError("native_collision_hardware_test_mode must be a boolean")
+        if self.native_collision_hardware_test_mode and self.native_collision_profile is None:
+            raise ValueError("native_collision_hardware_test_mode requires an enabled native_collision_profile")
         tolerance = self.native_collision_gripper_opening_tolerance
         if not math.isfinite(tolerance) or tolerance < 0:
             raise ValueError("native_collision_gripper_opening_tolerance must be finite and nonnegative")

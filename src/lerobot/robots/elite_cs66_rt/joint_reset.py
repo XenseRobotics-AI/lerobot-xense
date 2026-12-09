@@ -8,6 +8,7 @@ import logging
 import math
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 
 import numpy as np
@@ -21,6 +22,7 @@ def validate_reset_config(config) -> None:
         "reset_velocity_tolerance_rad_s",
         "reset_stable_dwell_s",
         "reset_feedback_timeout_s",
+        "native_max_start_joint_speed",
         "native_configuration_joint_span",
         "native_boundary_orientation_tolerance",
     ):
@@ -63,6 +65,61 @@ def joint_sample(rtsi) -> tuple[float, np.ndarray, np.ndarray]:
             raise RuntimeError("Invalid Elite joint feedback")
         return stamp, q.copy(), velocity.copy()
     raise RuntimeError("Could not obtain coherent Elite joint feedback")
+
+
+class _SettlingWindow:
+    """Check measured travel and signed velocity over fresh RTSI packets for one arm."""
+
+    def __init__(self, config):
+        self.config = config
+        self.samples = deque()
+        self.reason = "waiting for fresh feedback"
+
+    def clear(self, reason):
+        self.samples.clear()
+        self.reason = reason
+
+    def observe(self, now, stamp, q, velocity, goal):
+        cfg = self.config
+        if goal is not None:
+            error = np.abs(q - goal)  # Unwrapped: another revolution is a different joint target.
+            axis = int(error.argmax())
+            if error[axis] > cfg.reset_joint_tolerance_rad:
+                self.clear(f"J{axis + 1} target error {error[axis]:.5f} rad")
+                return
+        if self.samples:
+            last_time, last_stamp, _, _ = self.samples[-1]
+            if max(now - last_time, stamp - last_stamp) >= cfg.reset_feedback_timeout_s:
+                self.clear("feedback gap")
+        self.samples.append((now, stamp, q, velocity))
+        dwell = cfg.reset_stable_dwell_s
+        while len(self.samples) > 1 and min(now - self.samples[1][0], stamp - self.samples[1][1]) >= dwell:
+            self.samples.popleft()
+        if len(self.samples) < 3 or min(now - self.samples[0][0], stamp - self.samples[0][1]) < dwell:
+            self.reason = "waiting for a full dwell of fresh feedback"
+            return
+
+        _, stamps, positions, speeds = zip(*self.samples, strict=True)
+        span = np.ptp(positions, axis=0)
+        axis = int(span.argmax())
+        if span[axis] > cfg.reset_velocity_tolerance_rad_s * dwell:
+            self.reason = f"J{axis + 1} position span {span[axis]:.5f} rad"
+            return
+        # RTSI velocity jitters in both directions at rest. Weight by packet
+        # time so that a burst of closely spaced packets cannot hide motion.
+        speeds = np.asarray(speeds)
+        mean_speed = np.average((speeds[1:] + speeds[:-1]) / 2, axis=0, weights=np.diff(stamps))
+        axis = int(np.abs(mean_speed).argmax())
+        if abs(mean_speed[axis]) > cfg.reset_velocity_tolerance_rad_s:
+            self.reason = f"J{axis + 1} mean velocity {mean_speed[axis]:.4f} rad/s"
+            return
+        # Require a quiet handoff frame under the same instantaneous limit as
+        # native servo startup, even if the preceding window averaged to zero.
+        axis = int(np.abs(velocity).argmax())
+        if abs(velocity[axis]) > cfg.native_max_start_joint_speed:
+            self.reason = f"J{axis + 1} instantaneous velocity {velocity[axis]:.4f} rad/s"
+            return
+        self.reason = None
 
 
 class JointReset:
@@ -170,14 +227,16 @@ class JointReset:
         deadline = begun + cfg.reset_timeout_s
         previous = dict.fromkeys(goals)
         changed_at = dict.fromkeys(goals, begun)
-        stable_since = None
-        stable_stamps = None
+        windows = {side: _SettlingWindow(cfg) for side in goals}
         origin = None
         motion_start = None
         endpoint_sent = False
         outcome = "cancelled"
         error = None
         try:
+            initial_interceptions = {
+                side: getattr(driver.status(), "intercepted_steps", None) for side, driver in drivers.items()
+            }
             # Cancel both stale Cartesian/joint targets before measuring the
             # stopped origin used for station preflight and interpolation.
             with self.lock:
@@ -186,13 +245,17 @@ class JointReset:
             while not self._cancel.is_set():
                 now = time.monotonic()
                 if now >= deadline:
-                    raise TimeoutError("Joint reset timed out before measured angle/velocity settled")
+                    phase = "before station preflight"
+                    if origin is not None:
+                        phase = "at the return target" if endpoint_sent else "during the return trajectory"
+                    details = ", ".join(f"{side}: {w.reason or 'settled'}" for side, w in windows.items())
+                    raise TimeoutError(f"Joint reset timed out {phase} ({details})")
                 samples = {}
-                stamps = {}
-                settled = True
                 for side, driver in drivers.items():
                     driver.check_error()
                     status = driver.status()
+                    if getattr(status, "intercepted_steps", None) != initial_interceptions[side]:
+                        raise RuntimeError(f"{side} joint reset intercepted; holding the accepted position")
                     if status.error or not status.running:
                         raise RuntimeError(f"{side} native servo stopped during reset: {status.error}")
                     if not driver.isRobotConnected() or not feedback[side].isConnected():
@@ -203,28 +266,12 @@ class JointReset:
                     if stamp != previous[side]:
                         previous[side] = stamp
                         changed_at[side] = now
+                        if origin is None or endpoint_sent:
+                            windows[side].observe(now, stamp, q, velocity, None if origin is None else goals[side])
                     if now - changed_at[side] >= cfg.reset_feedback_timeout_s:
                         raise TimeoutError(f"{side} RTSI feedback stale during joint reset")
                     samples[side] = q
-                    stamps[side] = stamp
-                    settled &= bool(np.max(np.abs(velocity)) <= cfg.reset_velocity_tolerance_rad_s)
-                    if origin is not None:
-                        # Direct, unwrapped error: q and q + 2*pi are different
-                        # physical return configurations even if TCPs coincide.
-                        settled &= bool(np.max(np.abs(q - goals[side])) <= cfg.reset_joint_tolerance_rad)
-                # A repeated RTSI stamp (polling faster than rtsi_frequency, or
-                # jitter) neither restarts nor completes the dwell; staleness is
-                # bounded by reset_feedback_timeout_s above. Completion needs a
-                # newer settled sample from every arm than the one that began it.
-                if not settled:
-                    stable_since = None
-                elif stable_since is None:
-                    stable_since, stable_stamps = now, stamps
-                if (
-                    stable_since is not None
-                    and now - stable_since >= cfg.reset_stable_dwell_s
-                    and all(stamps[side] > stable_stamps[side] for side in stamps)
-                ):
+                if all(window.reason is None for window in windows.values()):
                     if origin is None:
                         preflight({side: q.tolist() for side, q in goals.items()})
                         if self._cancel.is_set():
@@ -233,7 +280,8 @@ class JointReset:
                             raise TimeoutError("Joint reset timed out during station preflight")
                         origin = samples
                         motion_start = time.monotonic()
-                        stable_since = None
+                        for window in windows.values():
+                            window.clear("waiting for return target")
                         with self.lock:
                             self.state = "moving"
                     elif endpoint_sent:
@@ -253,7 +301,11 @@ class JointReset:
                             target = (
                                 goals[side] if alpha == 1.0 else origin[side] + blend * (goals[side] - origin[side])
                             )
-                            driver.submit_joints(target.tolist())
+                            count = initial_interceptions[side]
+                            if count is None:
+                                driver.submit_joints(target.tolist())
+                            else:
+                                driver.submit_joints(target.tolist(), expected_interceptions=count)
                         endpoint_sent = alpha == 1.0
                 self._cancel.wait(min(0.01, cfg.command_stale_timeout_s / 4, cfg.reset_feedback_timeout_s / 4))
         except Exception as exc:
