@@ -80,9 +80,13 @@ class TaccapGripperSnapshotReader:
                 and math.isfinite(age)
                 and age >= 0
             )
-            error = "" if valid else (
-                f"running={snapshot.running}, observation_valid={obs.valid}, "
-                f"sequence={obs.seq}, raw={raw!r}, opening={position!r}, age_ms={obs.age_ms!r}"
+            error = (
+                ""
+                if valid
+                else (
+                    f"running={snapshot.running}, observation_valid={obs.valid}, "
+                    f"sequence={obs.seq}, raw={raw!r}, opening={position!r}, age_ms={obs.age_ms!r}"
+                )
             )
             return GripperSnapshot(position, before - age, int(obs.seq), valid, raw, error)
         except Exception as exc:
