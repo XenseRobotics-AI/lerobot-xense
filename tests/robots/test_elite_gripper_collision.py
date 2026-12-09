@@ -31,7 +31,8 @@ class PublisherTests(unittest.TestCase):
         robot._coordinator = None
         robot._station_resources = ExitStack()
         robot.config = SimpleNamespace(
-            native_collision_gripper_publish_hz=100.0, native_collision_profile=None,
+            native_collision_gripper_publish_hz=100.0,
+            native_collision_profile=None,
             native_collision_hardware_test_mode=False,
         )
         robot._joint_reset = JointReset(robot.config)
@@ -353,7 +354,9 @@ class PublisherTests(unittest.TestCase):
         robot.config = BiEliteCS66RTConfig(native_collision_gripper_opening_tolerance=0.002)
         robot.config.native_collision_gripper_calibration = {"left": {"left_finger": []}, "right": {"right_finger": []}}
         robot._configure_station_grippers(robot._station)
-        self.assertEqual(robot._station.configure_grippers.call_args.args[0], {0: {"left_finger": []}, 1: {"right_finger": []}})
+        self.assertEqual(
+            robot._station.configure_grippers.call_args.args[0], {0: {"left_finger": []}, 1: {"right_finger": []}}
+        )
         self.assertEqual(robot._station.configure_grippers.call_args.kwargs["opening_tolerance"], 0.002)
 
     def test_negative_or_nonfinite_tolerance_is_rejected(self):

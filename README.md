@@ -59,15 +59,15 @@ cd lerobot-xense
 
 This repository uses `third_party/` git submodules to manage hardware SDK dependencies:
 
-| Submodule                    | Installed package                               |
-| ---------------------------- | ----------------------------------------------- |
-| `third_party/ARX5_SDK`       | `pyarx`                                         |
-| `third_party/libpyflexiv`    | `flexiv_rt`                                     |
-| `third_party/libpyrebot`     | `rebot_rt`                                      |
-| `third_party/XGripper`       | `xgripper`                                      |
-| `third_party/libpyelite`     | `libpyelite` (Elite CS SDK + native Pink IK)    |
-| `third_party/xense-roboguard` | `xense-roboguard` (station collision checks) |
-| `third_party/taccap-gripper` | `xense.taccap` (TacCap UMI tactile gripper SDK) |
+| Submodule                     | Installed package                               |
+| ----------------------------- | ----------------------------------------------- |
+| `third_party/ARX5_SDK`        | `pyarx`                                         |
+| `third_party/libpyflexiv`     | `flexiv_rt`                                     |
+| `third_party/libpyrebot`      | `rebot_rt`                                      |
+| `third_party/XGripper`        | `xgripper`                                      |
+| `third_party/libpyelite`      | `libpyelite` (Elite CS SDK + native Pink IK)    |
+| `third_party/xense-roboguard` | `xense-roboguard` (station collision checks)    |
+| `third_party/taccap-gripper`  | `xense.taccap` (TacCap UMI tactile gripper SDK) |
 
 The [`libpyrebot`](https://github.com/xensedyl/libpyrebot) submodule provides C++ 100 Hz Cartesian control and IK for reBot B601 DM and RS arms. Build its pybind11 extension for the active Python environment before using the `rebot_b601_rt` or `bi_rebot_b601_rt` robot types (see the build steps below and its [README](third_party/libpyrebot/README.md)). It supports DM serial bridges and SocketCAN, and RS over SocketCAN. Complete DM and RS model assets are bundled. Platform **09** uses the identified `DM_TacCap00` v1 assembly: its `dm-taccap00-09.yaml` recipes explicitly set each arm's `urdf_path` and `end_frame: taccap_eef_link`. Other platforms must select the URDF/TCP matching their actual arm, mount and payload; DM does not imply TacCap00. The gripper uses its separate driver. These recipes enable model gravity plus matching `_offset.yaml` holding biases via `gravity_use_joint_offsets: true`. Legacy configurations without `urdf_path` retain the family/gripper fallback (`DM_TacCap00` for DM TacCap, `RS_TacCap05` for RS TacCap, otherwise the original DM/RS model).
 
@@ -311,7 +311,7 @@ bash ./setup_env.sh --install --help
 | ------------------------- | ---------------------------------------------- | ----------------------------------------- |
 | `--rebot`, `--bi_rebot`   | `rebot_rt` (isolated Pinocchio dependencies)   | `rebot_b601_rt`, `bi_rebot_b601_rt`       |
 | `--flexiv`, `--bi_flexiv` | `flexiv_rt` (+ `xense`)                        | `flexiv_rizon4_rt`, `bi_flexiv_rizon4_rt` |
-| `--elite`, `--bi_elite`   | `libpyelite`, `xense-roboguard` (+ `xense`)                       | `elite_cs66_rt`, `bi_elite_cs66_rt`       |
+| `--elite`, `--bi_elite`   | `libpyelite`, `xense-roboguard` (+ `xense`)    | `elite_cs66_rt`, `bi_elite_cs66_rt`       |
 | `--taccap`, `--bi_taccap` | `xense.taccap` (+ `xense`)                     | `taccap_follower` gripper (on any arm)    |
 | `--xense`                 | `xensesdk` + `xgripper` (XGripper)             | `serial` gripper + tactile sensors        |
 | `--arx5`, `--bi_arx5`     | `pyarx`                                        | `arx5_follower`, `bi_arx5`                |

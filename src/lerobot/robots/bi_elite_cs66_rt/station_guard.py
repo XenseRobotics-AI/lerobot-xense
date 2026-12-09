@@ -12,7 +12,12 @@ import numpy as np
 
 SIDES = ("left", "right")
 _JOINTS = (
-    "shoulder_pan_joint", "shoulder_lift_joint", "elbow_joint", "wrist_1_joint", "wrist_2_joint", "wrist_3_joint",
+    "shoulder_pan_joint",
+    "shoulder_lift_joint",
+    "elbow_joint",
+    "wrist_1_joint",
+    "wrist_2_joint",
+    "wrist_3_joint",
 )
 
 
@@ -148,7 +153,8 @@ class StationCoordinator:
             result = self.guard.certify_step(context, arms, [arm.candidate for arm in steps])
             decision = result.status
             if not isinstance(decision, self._decisions) or decision not in (
-                self._decisions.SAFE, self._decisions.INTERCEPTED_HOLD,
+                self._decisions.SAFE,
+                self._decisions.INTERCEPTED_HOLD,
             ):
                 reason = f"unsupported RoboGuard decision {decision!r}"
                 if self._status.decision != reason:

@@ -13,9 +13,15 @@ from lerobot.robots.bi_elite_cs66_rt.station_guard import StationCoordinator, op
 def joint_steps(previous, delta=0.0001):
     return [
         SimpleNamespace(
-            previous=list(q), candidate=(np.asarray(q) + delta).tolist(), active=True,
-            lower=[-6.3] * 6, upper=[6.3] * 6, max_velocity=[1.0] * 6,
-            joint_motion_limits=False, max_acceleration=[0.0] * 6, max_jerk=[0.0] * 6,
+            previous=list(q),
+            candidate=(np.asarray(q) + delta).tolist(),
+            active=True,
+            lower=[-6.3] * 6,
+            upper=[6.3] * 6,
+            max_velocity=[1.0] * 6,
+            joint_motion_limits=False,
+            max_acceleration=[0.0] * 6,
+            max_jerk=[0.0] * 6,
             intercepted_translation_gap=0.0,
         )
         for q in previous
@@ -104,9 +110,10 @@ def test_hardware_mode_anchors_after_both_start_and_intercepts_on_bench_08(side,
     tools = [robot[f"{name}_tool_transform"] for name in sides]
     assembly = assembly_cls(robot["native_assembly"])
     profile = robot["native_collision_profile"]
-    with open_station(assembly, profile, tools) as normal, open_station(
-        assembly, profile, tools, hardware_test_mode=True
-    ) as test:
+    with (
+        open_station(assembly, profile, tools) as normal,
+        open_station(assembly, profile, tools, hardware_test_mode=True) as test,
+    ):
         adapter = StationCoordinator(test, None, 0.004, Mock())
         step_size = 0.004
         max_steps = 65  # A 0.26 rad shoulder sweep reaches the compact plate on either arm.
