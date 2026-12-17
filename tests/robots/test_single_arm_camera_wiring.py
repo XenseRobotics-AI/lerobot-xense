@@ -61,6 +61,18 @@ ARMS = [
         "BiEliteCS66RTConfig",
         None,
     ),
+    (
+        "arx5_follower",
+        "lerobot.robots.arx5_follower.config_arx5_follower",
+        "ARX5FollowerConfig",
+        None,
+    ),
+    (
+        "bi_arx5",
+        "lerobot.robots.bi_arx5.config_bi_arx5",
+        "BiARX5Config",
+        None,
+    ),
 ]
 
 SINGLE = [a for a in ARMS if not a[0].startswith("bi_")]

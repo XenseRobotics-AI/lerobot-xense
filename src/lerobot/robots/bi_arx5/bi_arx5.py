@@ -15,7 +15,6 @@
 # limitations under the License.
 
 import math
-import os
 import time
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -25,6 +24,13 @@ from typing import Any
 import numpy as np
 
 from lerobot.cameras.utils import make_cameras_from_configs
+from lerobot.grippers import Gripper, make_gripper_from_config
+from lerobot.grippers.camera_injection import (
+    adopt_taccap_mcu_device,
+    attach_wrist_fisheye_calibration,
+    inject_serial_gripper_cameras,
+    inject_taccap_cameras,
+)
 from lerobot.robots.bi_arx5.config_bi_arx5 import BiARX5Config, BiARX5ControlMode
 from lerobot.robots.robot import Robot
 from lerobot.utils.errors import DeviceAlreadyConnectedError, DeviceNotConnectedError
@@ -140,10 +146,22 @@ class BiARX5(Robot):
         # Logger
         self.logger = get_logger("BiARX5")
 
+        # Grippers — driver is selected by the nested config type (serial vs taccap
+        # follower). Both implement the same duck-typed contract the arm relies on.
+        self._left_gripper: Gripper | None = make_gripper_from_config(config.left_gripper)
+        if self._left_gripper is None:
+            self.logger.info("Left arm: no external gripper configured.")
+        self._right_gripper: Gripper | None = make_gripper_from_config(config.right_gripper)
+        if self._right_gripper is None:
+            self.logger.info("Right arm: no external gripper configured.")
+
         # Init left and right arm when connect
         self.left_arm = None
         self.right_arm = None
         self._is_connected = False
+        # Count of finished start-pose resets; the shared teleop/record loops
+        # re-sync the teleoperator's target when this changes.
+        self._reset_generation = 0
 
         # Control mode state variables
         self._is_joint_control_mode = False
@@ -202,10 +220,14 @@ class BiARX5(Robot):
         self._left_eef_cmd_buffer = None  # EEFState buffer for cartesian control
         self._right_eef_cmd_buffer = None  # EEFState buffer for cartesian control
 
-        if config.control_mode == BiARX5ControlMode.CARTESIAN_CONTROL:
-            self.config.start_position = [0.0, 0.967, 1.290, -0.970, 0.0, 0.0, 0.0]
-        else:
-            self.config.start_position = [0.0, 0.948, 0.858, -0.573, 0.0, 0.0, 1.57]
+        # Start pose: the recipe's if it named one, else this control mode's
+        # stock pose. Overwriting unconditionally used to discard whatever the
+        # recipe set, so a bench-specific pose was never actually driven.
+        if config.start_position is None:
+            if config.control_mode == BiARX5ControlMode.CARTESIAN_CONTROL:
+                self.config.start_position = [0.0, 0.967, 1.290, -0.970, 0.0, 0.0, 0.0]
+            else:
+                self.config.start_position = [0.0, 0.948, 0.858, -0.573, 0.0, 0.0, 1.0]
 
         # Define home position (all joints at 0, gripper closed)
         self._home_position = self.config.home_position
@@ -217,11 +239,27 @@ class BiARX5(Robot):
             "right_config": arx5.RobotConfigFactory.get_instance().get_config(config.right_arm_model),
         }
 
-        # Create solver for FK/IK calculations (both arms use same model)
-        current_dir = os.path.dirname(__file__)
-        urdf_path = os.path.join(
-            current_dir, "..", "..", "..", "..", "third_party", "ARX5_SDK", "models", f"{config.left_arm_model}.urdf"
-        )
+        # An external gripper (TacCap / XGripper) means the SDK must not drive CAN
+        # motor id 8. The stock X5 preset has gripper_motor_type = DM_J4310; the
+        # X5_taccap_rs00 preset is the same arm with gripper_motor_type = NONE and
+        # the TacCap URDF that carries the gripper's mass in link6 for gravity
+        # compensation.
+        for side, gripper in (("left", self._left_gripper), ("right", self._right_gripper)):
+            if gripper is None:
+                continue
+            rc = self.robot_configs[f"{side}_config"]
+            if rc.gripper_motor_type != arx5.MotorType.NONE:
+                raise ValueError(
+                    f"{side} arm has an external gripper configured but the ARX5 SDK preset "
+                    f"{rc.robot_model!r} still enables the CAN gripper motor "
+                    f"(id {rc.gripper_motor_id}, {rc.gripper_motor_type}). Use a preset with "
+                    f"gripper_motor_type = NONE, e.g. left_arm_model/right_arm_model: X5_taccap_rs00."
+                )
+
+        # Create solver for FK/IK calculations (both arms use same model). The
+        # preset's urdf_path points at the model matching the arm's end effector
+        # (X5_taccap_rs00 -> models/X5_taccap_rs00.urdf).
+        urdf_path = self.robot_configs["left_config"].urdf_path
         self._solver = arx5.Arx5Solver(
             urdf_path,
             self.robot_configs["left_config"].joint_dof,
@@ -250,13 +288,18 @@ class BiARX5(Robot):
             self.logger.info(f"EEF home position (FK): {self._home_position_eef}")
             self.logger.info(f"EEF start position (FK): {self._start_position_eef}")
 
-        # Set gripper_open_readout for left and right arm
-        self.robot_configs["left_config"].gripper_open_readout = config.gripper_open_readout[0]
-        self.robot_configs["right_config"].gripper_open_readout = config.gripper_open_readout[1]
-        self.logger.info(f"Set left gripper_open_readout to: {self.robot_configs['left_config'].gripper_open_readout}")
-        self.logger.info(
-            f"Set right gripper_open_readout to: {self.robot_configs['right_config'].gripper_open_readout}"
-        )
+        # Gripper calibration applies to the SDK's own gripper motor only. With an
+        # external gripper there is no CAN id 8 to calibrate, and the value would
+        # just be inert log noise suggesting otherwise.
+        if self._left_gripper is None and self._right_gripper is None:
+            self.robot_configs["left_config"].gripper_open_readout = config.gripper_open_readout[0]
+            self.robot_configs["right_config"].gripper_open_readout = config.gripper_open_readout[1]
+            self.logger.info(
+                f"Set left gripper_open_readout to: {self.robot_configs['left_config'].gripper_open_readout}"
+            )
+            self.logger.info(
+                f"Set right gripper_open_readout to: {self.robot_configs['right_config'].gripper_open_readout}"
+            )
 
         # Controller config - select based on control mode
         if config.control_mode == BiARX5ControlMode.CARTESIAN_CONTROL:
@@ -289,8 +332,64 @@ class BiARX5(Robot):
         self.controller_configs["left_config"].background_send_recv = use_background
         self.controller_configs["right_config"].background_send_recv = use_background
 
+        # External cameras — with taccap_follower auto-discover mode, resolve the
+        # per-side wrist camera + GSPS tactile SNs from hardware and inject them
+        # into config.cameras before building. observation_features is a
+        # cached_property accessed later, so it sees the completed cameras dict.
+        if getattr(config, "_taccap_autodiscover", False):
+            self._inject_taccap_cameras()
+        elif getattr(config, "_serial_autodiscover", False):
+            self._inject_serial_gripper_cameras()
         self.cameras = make_cameras_from_configs(config.cameras)
         np.set_printoptions(precision=3, suppress=True)
+
+    def _inject_taccap_cameras(self) -> None:
+        """Auto-discover per-side TacCap wrist + GSPS tactile devices into
+        ``config.cameras``. Called only in taccap_follower auto-discover mode."""
+        sides = tuple(
+            side
+            for side, enabled in (
+                ("left", self.config.left_use_gripper and self._left_gripper is not None),
+                ("right", self.config.right_use_gripper and self._right_gripper is not None),
+            )
+            if enabled
+        )
+        if not sides:
+            return
+        mcu_devices = inject_taccap_cameras(
+            self.config.cameras,
+            sides=sides,
+            enable_tactile=self.config.gripper.enable_tactile,
+            logger=self.logger,
+            undistort_wrist=self.config.gripper.undistort_wrist,
+            fisheye_balance=self.config.gripper.fisheye_balance,
+        )
+        # The sweep already resolved each gripper's MCU path; pin it so the
+        # driver's connect() skips a second scan of the same bus.
+        for side, mcu_device in mcu_devices.items():
+            gripper = self._left_gripper if side == "left" else self._right_gripper
+            adopt_taccap_mcu_device(gripper, side, mcu_device, self.logger)
+
+    def _inject_serial_gripper_cameras(self) -> None:
+        """Same as _inject_taccap_cameras for serial (parallel-jaw) grippers.
+
+        Only asks about sides that actually have a gripper, so a bench running
+        one arm without one does not fail discovery for the other.
+        """
+        sides = tuple(
+            side
+            for side, enabled in (
+                ("left", self.config.left_use_gripper and self._left_gripper is not None),
+                ("right", self.config.right_use_gripper and self._right_gripper is not None),
+            )
+            if enabled
+        )
+        inject_serial_gripper_cameras(
+            self.config.cameras,
+            sides=sides,
+            enable_tactile=self.config.gripper.enable_tactile,
+            logger=self.logger,
+        )
 
     @property
     def _motors_ft(self) -> dict[str, type]:
@@ -442,6 +541,24 @@ class BiARX5(Robot):
         # Set log level
         self.set_log_level(self.config.log_level)
 
+        # Connect external grippers (in parallel) before the cameras: the wrist
+        # fisheye intrinsics are read off each gripper's MCU while it is open,
+        # and the camera needs them before building its remap tables.
+        def _connect_gripper(gripper, use_gripper, side):
+            if gripper and use_gripper:
+                self.logger.info(f"Connecting {side} gripper...")
+                gripper.connect()
+
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            lg = ex.submit(_connect_gripper, self._left_gripper, self.config.left_use_gripper, "left")
+            rg = ex.submit(_connect_gripper, self._right_gripper, self.config.right_use_gripper, "right")
+            lg.result()
+            rg.result()
+
+        attach_wrist_fisheye_calibration(
+            self.cameras, {"left": self._left_gripper, "right": self._right_gripper}, self.logger
+        )
+
         # Reset to home using SDK method
         self.reset_to_home()
 
@@ -544,6 +661,61 @@ class BiARX5(Robot):
             raise ValueError("get_start_eef_pose requires CARTESIAN_CONTROL mode")
         return self._start_position_eef.copy()
 
+    def _gripper_of(self, side: str) -> Gripper | None:
+        return self._left_gripper if side == "left" else self._right_gripper
+
+    def _gripper_connected(self, side: str) -> Gripper | None:
+        """The external gripper for ``side`` if one is configured and connected."""
+        gripper = self._gripper_of(side)
+        if gripper is not None and getattr(gripper, "is_connected", False):
+            return gripper
+        return None
+
+    def _read_gripper_pos(self, side: str, sdk_gripper_pos: float) -> float:
+        """Normalized [0, 1] gripper position: external gripper if present, else SDK readout."""
+        gripper = self._gripper_of(side)
+        if gripper is not None and getattr(gripper, "is_connected", False):
+            return float(gripper.get_gripper_position())
+        return float(sdk_gripper_pos)
+
+    def _write_gripper_pos(self, side: str, value: float) -> bool:
+        """Send a normalized [0, 1] gripper command to the external gripper.
+
+        Returns True when the command was routed to an external gripper, False
+        when the arm's own SDK gripper motor should handle it.
+        """
+        gripper = self._gripper_of(side)
+        if gripper is None:
+            return False
+        if not getattr(gripper, "is_connected", False):
+            return True
+        gripper.set_gripper_position(float(value))
+        return True
+
+    def get_current_tcp_pose_quat(self) -> tuple[np.ndarray, np.ndarray]:
+        """Per-arm TCP pose as ``[x, y, z, qw, qx, qy, qz, gripper_pos]``.
+
+        The flavour ``bi_pico4`` and the shared Cartesian teleop/record loops
+        re-sync from: they hand ``pose[:7]`` and ``pose[7]`` straight to
+        ``Pico4.reset_to_pose``. Derived from the SDK's Euler
+        ``pose_6d()`` through the same ZYX conversion
+        :func:`_euler_pose_to_tcp_6d` uses for the observation schema, so the
+        pose the teleoperator integrates from is the pose recorded.
+        """
+        return self._arm_pose_quat("left"), self._arm_pose_quat("right")
+
+    def _arm_pose_quat(self, side: str) -> np.ndarray:
+        if not self._is_connected:
+            raise DeviceNotConnectedError(f"{self} is not connected.")
+        if self.config.control_mode != BiARX5ControlMode.CARTESIAN_CONTROL:
+            raise ValueError("get_current_tcp_pose_quat requires CARTESIAN_CONTROL mode")
+        arm = self.left_arm if side == "left" else self.right_arm
+        eef_state = arm.get_eef_state()
+        x, y, z, roll, pitch, yaw = (float(v) for v in np.asarray(eef_state.pose_6d()).reshape(6))
+        quat = normalize_quaternion(euler_to_quaternion(roll, pitch, yaw), input_format="wxyz")
+        gripper_pos = self._read_gripper_pos(side, float(eef_state.gripper_pos))
+        return np.array([x, y, z, *quat, gripper_pos], dtype=np.float64)
+
     def get_current_tcp_pose_euler(self) -> np.ndarray:
         """Current TCP pose for the arm from :meth:`_spacemouse_arm_side`, **including gripper**.
 
@@ -551,16 +723,18 @@ class BiARX5(Robot):
 
         Returns:
             ``numpy.ndarray`` of shape ``(7,)``: ``[x, y, z, roll, pitch, yaw, gripper_pos]``.
-            Index ``6`` is ``get_eef_state().gripper_pos`` for that arm (same readout as observations).
+            Index ``6`` is the live normalized gripper position (external gripper if
+            configured, else the SDK's ``get_eef_state().gripper_pos``).
         """
         if not self._is_connected:
             raise DeviceNotConnectedError(f"{self} is not connected.")
         if self.config.control_mode != BiARX5ControlMode.CARTESIAN_CONTROL:
             raise ValueError("get_current_tcp_pose_euler requires CARTESIAN_CONTROL mode")
-        arm = self.left_arm if self._spacemouse_arm_side() == "left" else self.right_arm
+        side = self._spacemouse_arm_side()
+        arm = self.left_arm if side == "left" else self.right_arm
         eef_state = arm.get_eef_state()
         pose_6d = np.asarray(eef_state.pose_6d(), dtype=np.float64).reshape(6)
-        gripper_pos = float(eef_state.gripper_pos)
+        gripper_pos = self._read_gripper_pos(side, float(eef_state.gripper_pos))
         # [x, y, z, roll, pitch, yaw, gripper_pos]
         return np.array([*pose_6d, gripper_pos], dtype=np.float32)
 
@@ -576,25 +750,29 @@ class BiARX5(Robot):
             left_eef_state = self.left_arm.get_eef_state()
             left_pose_xyzrpy = np.asarray(left_eef_state.pose_6d(), dtype=np.float64).reshape(6)
             obs_dict.update(_euler_pose_to_tcp_6d(left_pose_xyzrpy, prefix="left"))
-            obs_dict[f"left_{_BI_CARTESIAN_GRIPPER_KEY}"] = float(left_eef_state.gripper_pos)
+            obs_dict[f"left_{_BI_CARTESIAN_GRIPPER_KEY}"] = self._read_gripper_pos(
+                "left", float(left_eef_state.gripper_pos)
+            )
 
             right_eef_state = self.right_arm.get_eef_state()
             right_pose_xyzrpy = np.asarray(right_eef_state.pose_6d(), dtype=np.float64).reshape(6)
             obs_dict.update(_euler_pose_to_tcp_6d(right_pose_xyzrpy, prefix="right"))
-            obs_dict[f"right_{_BI_CARTESIAN_GRIPPER_KEY}"] = float(right_eef_state.gripper_pos)
+            obs_dict[f"right_{_BI_CARTESIAN_GRIPPER_KEY}"] = self._read_gripper_pos(
+                "right", float(right_eef_state.gripper_pos)
+            )
         else:
             # Joint mode (including teach mode): get joint states
             left_joint_state = self.left_arm.get_joint_state()
             left_pos = left_joint_state.pos().copy()
             for i in range(6):
                 obs_dict[f"left_joint_{i + 1}.pos"] = float(left_pos[i])
-            obs_dict["left_gripper.pos"] = float(left_joint_state.gripper_pos)
+            obs_dict["left_gripper.pos"] = self._read_gripper_pos("left", float(left_joint_state.gripper_pos))
 
             right_joint_state = self.right_arm.get_joint_state()
             right_pos = right_joint_state.pos().copy()
             for i in range(6):
                 obs_dict[f"right_joint_{i + 1}.pos"] = float(right_pos[i])
-            obs_dict["right_gripper.pos"] = float(right_joint_state.gripper_pos)
+            obs_dict["right_gripper.pos"] = self._read_gripper_pos("right", float(right_joint_state.gripper_pos))
 
         # Add camera observations
         camera_times = {}
@@ -638,9 +816,17 @@ class BiARX5(Robot):
                 gkey_new = f"{prefix}_{_BI_CARTESIAN_GRIPPER_KEY}"
                 gkey_legacy = f"{prefix}_gripper_pos"
                 if gkey_new in action:
-                    cmd.gripper_pos = float(action[gkey_new])
+                    gpos = float(action[gkey_new])
                 elif gkey_legacy in action:
-                    cmd.gripper_pos = float(action[gkey_legacy])
+                    gpos = float(action[gkey_legacy])
+                else:
+                    gpos = None
+                if gpos is not None and not self._write_gripper_pos(prefix, gpos):
+                    cmd.gripper_pos = gpos
+                # External gripper: keep the SDK command at 0 (its gripper motor
+                # is disabled anyway); the real command went to the gripper driver.
+                if self._gripper_of(prefix) is not None:
+                    cmd.gripper_pos = 0.0
                 arm.set_eef_cmd(cmd)
         else:
             # Joint mode (including teach mode): use joint commands
@@ -648,14 +834,22 @@ class BiARX5(Robot):
             left_pos = left_cmd.pos()
             for i, key in enumerate(self._left_action_keys):
                 left_pos[i] = action.get(key, left_pos[i])
-            left_cmd.gripper_pos = action.get(self._left_gripper_key, left_cmd.gripper_pos)
+            left_gpos = action.get(self._left_gripper_key)
+            if left_gpos is not None and not self._write_gripper_pos("left", float(left_gpos)):
+                left_cmd.gripper_pos = float(left_gpos)
+            if self._gripper_of("left") is not None:
+                left_cmd.gripper_pos = 0.0
             self.left_arm.set_joint_cmd(left_cmd)
 
             right_cmd = self._right_cmd_buffer
             right_pos = right_cmd.pos()
             for i, key in enumerate(self._right_action_keys):
                 right_pos[i] = action.get(key, right_pos[i])
-            right_cmd.gripper_pos = action.get(self._right_gripper_key, right_cmd.gripper_pos)
+            right_gpos = action.get(self._right_gripper_key)
+            if right_gpos is not None and not self._write_gripper_pos("right", float(right_gpos)):
+                right_cmd.gripper_pos = float(right_gpos)
+            if self._gripper_of("right") is not None:
+                right_cmd.gripper_pos = 0.0
             self.right_arm.set_joint_cmd(right_cmd)
 
         return action
@@ -713,8 +907,10 @@ class BiARX5(Robot):
         def _get_current_state() -> tuple[np.ndarray, np.ndarray]:
             left_state = self.left_arm.get_joint_state()
             right_state = self.right_arm.get_joint_state()
-            left = np.concatenate([left_state.pos().copy(), [left_state.gripper_pos]])
-            right = np.concatenate([right_state.pos().copy(), [right_state.gripper_pos]])
+            left = np.concatenate([left_state.pos().copy(), [self._read_gripper_pos("left", left_state.gripper_pos)]])
+            right = np.concatenate(
+                [right_state.pos().copy(), [self._read_gripper_pos("right", right_state.gripper_pos)]]
+            )
             return left, right
 
         current_left, current_right = _get_current_state()
@@ -835,8 +1031,12 @@ class BiARX5(Robot):
         def _get_current_state() -> tuple[np.ndarray, np.ndarray]:
             left_state = self.left_arm.get_eef_state()
             right_state = self.right_arm.get_eef_state()
-            left = np.concatenate([left_state.pose_6d().copy(), [left_state.gripper_pos]])
-            right = np.concatenate([right_state.pose_6d().copy(), [right_state.gripper_pos]])
+            left = np.concatenate(
+                [left_state.pose_6d().copy(), [self._read_gripper_pos("left", left_state.gripper_pos)]]
+            )
+            right = np.concatenate(
+                [right_state.pose_6d().copy(), [self._read_gripper_pos("right", right_state.gripper_pos)]]
+            )
             return left, right
 
         current_left, current_right = _get_current_state()
@@ -910,6 +1110,19 @@ class BiARX5(Robot):
         if not self._is_connected:
             raise DeviceNotConnectedError(f"{self} is not connected.")
 
+        # Open external grippers before the arms return home so the jaws get out
+        # of the way while the arms move (mirrors bi_flexiv_rizon4_rt).
+        for side, gripper, use_gripper in [
+            ("left", self._left_gripper, self.config.left_use_gripper),
+            ("right", self._right_gripper, self.config.right_use_gripper),
+        ]:
+            if gripper and use_gripper:
+                try:
+                    gripper.set_gripper_position(1.0)
+                    self.logger.info(f"{side} gripper: open command sent.")
+                except Exception as e:
+                    self.logger.warn(f"{side} gripper open command failed (non-fatal): {e}")
+
         try:
             self.logger.info("Disconnecting arms...")
             self.smooth_go_home(easing="ease_in_out_quad")  # Auto-calculated duration
@@ -924,6 +1137,17 @@ class BiARX5(Robot):
             self.logger.info("✅ Both arms set to damping mode for safety")
         except Exception as e:
             self.logger.warn(f"Failed to disconnect arms: {e}")
+
+        # Disconnect external grippers.
+        for side, gripper, use_gripper in [
+            ("left", self._left_gripper, self.config.left_use_gripper),
+            ("right", self._right_gripper, self.config.right_use_gripper),
+        ]:
+            if gripper and use_gripper:
+                try:
+                    gripper.disconnect()
+                except Exception as e:
+                    self.logger.warn(f"{side} gripper disconnect error: {e}")
 
         self._disconnect_cameras_parallel()
 
@@ -959,6 +1183,27 @@ class BiARX5(Robot):
             self.left_arm.set_log_level(log_level)
         if self.right_arm is not None:
             self.right_arm.set_log_level(log_level)
+
+    def reset_to_initial_position(self) -> None:
+        """Drive both arms back to the start pose (blocking).
+
+        The shared Cartesian teleop and record loops call this on a reset
+        trigger (keyboard Space, or BiPico4's A button), and re-sync the
+        teleoperator from ``get_current_tcp_pose_quat()`` once it returns.
+        ARX5 has no background servo thread, so the trajectory runs inline and
+        the loop is standing still for its duration — ``rt_moving`` stays False
+        on purpose, otherwise the loops would skip sends they have already
+        waited out.
+        """
+        if not self._is_connected:
+            raise DeviceNotConnectedError(f"{self} is not connected.")
+        self.smooth_go_start()
+        self._reset_generation += 1
+
+    @property
+    def reset_generation(self) -> int:
+        """Count of finished resets; the shared loops re-sync teleop when it changes."""
+        return self._reset_generation
 
     def reset_to_home(self):
         """Reset both arms to home position"""
@@ -1098,8 +1343,8 @@ class BiARX5(Robot):
         # This follows SDK's reset_to_home logic which uses joint position error
         left_state = self.left_arm.get_joint_state()
         right_state = self.right_arm.get_joint_state()
-        current_left = np.concatenate([left_state.pos(), [left_state.gripper_pos]])
-        current_right = np.concatenate([right_state.pos(), [right_state.gripper_pos]])
+        current_left = np.concatenate([left_state.pos(), [self._read_gripper_pos("left", left_state.gripper_pos)]])
+        current_right = np.concatenate([right_state.pos(), [self._read_gripper_pos("right", right_state.gripper_pos)]])
 
         # Calculate maximum position error across both arms (excluding gripper)
         left_error = np.abs(current_left[:6] - target_left[:6]).max()

@@ -879,8 +879,48 @@ def teleoperate(cfg: TeleoperateConfig):
     teleop = None
 
     try:
+        # --- arx5_follower / bi_arx5 + a Cartesian device (Pico4 / Bi-Pico4) ---
+        # These speak the unified tcp.* / left_tcp.* action schema that
+        # send_action() consumes in CARTESIAN_CONTROL, so they ride the shared
+        # Cartesian loop. ARX5 has no RT servo thread, hence
+        # honour_rt_moving=False. Pairings mirror the action schemas: a
+        # single-arm arm takes the single-arm teleop, the bimanual arm the
+        # bimanual one.
+        if (cfg.robot.type, cfg.teleop.type) in (
+            ("bi_arx5", "bi_pico4"),
+            ("arx5_follower", "pico4"),
+        ):
+            mode = "bimanual" if cfg.robot.type == "bi_arx5" else "single-arm"
+            logger.info(f"Detected ARX5 ({mode}) + {cfg.teleop.type}")
+            robot = make_robot_from_config(cfg.robot)
+            robot.connect(go_to_start=True)
+            teleop = make_teleoperator_from_config(cfg.teleop)
+            if cfg.robot.type == "bi_arx5":
+                left_pose, right_pose = robot.get_current_tcp_pose_quat()
+                logger.info(f"Left start pose:  {left_pose}")
+                logger.info(f"Right start pose: {right_pose}")
+                teleop.connect(left_tcp_pose_quat=left_pose, right_tcp_pose_quat=right_pose)
+                policy = BiPico4Policy()
+            else:
+                pose = robot.get_current_tcp_pose_quat()
+                logger.info(f"Start pose: {pose}")
+                teleop.connect(current_tcp_pose_quat=pose)
+                policy = Pico4Policy()
+            with contextlib.suppress(KeyboardInterrupt):
+                run_cartesian_teleop_loop(
+                    teleop=teleop,
+                    robot=robot,
+                    fps=cfg.fps,
+                    policy=policy,
+                    display_data=cfg.display_data,
+                    duration=cfg.teleop_time_s,
+                    dryrun=cfg.dryrun,
+                    debug_timing=cfg.debug_timing,
+                    honour_rt_moving=False,
+                )
+
         # --- arx5_follower / bi_arx5 + spacemouse ---
-        if cfg.robot.type in ("bi_arx5", "arx5_follower") and cfg.teleop.type == "spacemouse":
+        elif cfg.robot.type in ("bi_arx5", "arx5_follower") and cfg.teleop.type == "spacemouse":
             mode = "bimanual" if cfg.robot.type == "bi_arx5" else "single-arm"
             logger.info(f"Detected ARX5 ({mode}) + SpaceMouse")
             robot = make_robot_from_config(cfg.robot)
@@ -916,6 +956,22 @@ def teleoperate(cfg: TeleoperateConfig):
                     debug_timing=cfg.debug_timing,
                     dryrun=cfg.dryrun,
                 )
+
+        # --- ARX5 + the other Cartesian device: refuse rather than monitor ---
+        # A single-arm Pico4 only emits unprefixed keys, which bi_arx5's
+        # send_action never reads; Bi-Pico4 emits left_/right_ prefixed keys a
+        # single arm ignores. Either way the fallback below would run the
+        # passive joint monitor and drive nothing, so say so instead.
+        elif cfg.robot.type in ("bi_arx5", "arx5_follower") and cfg.teleop.type in (
+            "pico4",
+            "bi_pico4",
+        ):
+            expected = "bi_pico4" if cfg.robot.type == "bi_arx5" else "pico4"
+            raise ValueError(
+                f"{cfg.robot.type} needs --teleop.type={expected}, not {cfg.teleop.type!r}: "
+                f"{cfg.robot.type} consumes {'prefixed left_/right_ ' if cfg.robot.type == 'bi_arx5' else 'unprefixed '}"
+                "action keys, and this teleoperator emits the other shape."
+            )
 
         # --- arx5_follower / bi_arx5 (other teleops) ---
         elif cfg.robot.type in ("bi_arx5", "arx5_follower"):

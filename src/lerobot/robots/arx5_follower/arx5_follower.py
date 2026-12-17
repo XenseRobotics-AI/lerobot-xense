@@ -15,7 +15,6 @@
 # limitations under the License.
 
 import math
-import os
 import time
 from collections.abc import Sequence
 from functools import cached_property
@@ -24,6 +23,13 @@ from typing import Any
 import numpy as np
 
 from lerobot.cameras.utils import make_cameras_from_configs
+from lerobot.grippers import Gripper, make_gripper_from_config
+from lerobot.grippers.camera_injection import (
+    adopt_taccap_mcu_device,
+    attach_wrist_fisheye_calibration,
+    inject_serial_gripper_cameras,
+    inject_taccap_cameras,
+)
 from lerobot.robots.arx5_follower.config_arx5_follower import ARX5ControlMode, ARX5FollowerConfig
 from lerobot.robots.robot import Robot
 from lerobot.utils.errors import DeviceAlreadyConnectedError, DeviceNotConnectedError
@@ -140,9 +146,18 @@ class ARX5Follower(Robot):
         # Logger
         self.logger = get_logger("ARX5Follower")
 
+        # Gripper — driver selected by the nested config type (serial vs taccap
+        # follower). Both implement the same duck-typed contract the arm relies on.
+        self._gripper: Gripper | None = make_gripper_from_config(config.gripper)
+        if self._gripper is None:
+            self.logger.info("No external gripper configured.")
+
         # Init arm when connect
         self.arm = None
         self._is_connected = False
+        # Count of finished start-pose resets; the shared teleop/record loops
+        # re-sync the teleoperator's target when this changes.
+        self._reset_generation = 0
 
         # Control mode state variables
         self._is_joint_control_mode = False
@@ -195,19 +210,22 @@ class ARX5Follower(Robot):
 
         # Robot config
         self.robot_config = arx5.RobotConfigFactory.get_instance().get_config(config.arm_model)
-        # Create solver for FK/IK calculations (both arms use same model)
-        current_dir = os.path.dirname(__file__)
-        urdf_path = os.path.join(
-            current_dir,
-            "..",
-            "..",
-            "..",
-            "..",
-            "third_party",
-            "ARX5_SDK",
-            "models",
-            f"{config.arm_model}.urdf",
-        )
+        # An external gripper (TacCap / XGripper) means the SDK must not drive CAN
+        # motor id 8. The stock X5 preset has gripper_motor_type = DM_J4310; the
+        # X5_taccap_rs00 preset is the same arm with gripper_motor_type = NONE and
+        # the TacCap URDF that carries the gripper's mass in link6 for gravity
+        # compensation.
+        if self._gripper is not None and self.robot_config.gripper_motor_type != arx5.MotorType.NONE:
+            raise ValueError(
+                f"External gripper configured but the ARX5 SDK preset {self.robot_config.robot_model!r} "
+                f"still enables the CAN gripper motor (id {self.robot_config.gripper_motor_id}, "
+                f"{self.robot_config.gripper_motor_type}). Use a preset with gripper_motor_type = NONE, "
+                f"e.g. arm_model: X5_taccap_rs00."
+            )
+        # Create solver for FK/IK calculations. The preset's urdf_path points at
+        # the model matching the arm's end effector (X5_taccap_rs00 ->
+        # models/X5_taccap_rs00.urdf).
+        urdf_path = self.robot_config.urdf_path
         self._solver = arx5.Arx5Solver(
             urdf_path,
             self.robot_config.joint_dof,
@@ -236,9 +254,12 @@ class ARX5Follower(Robot):
             self.logger.info(f"EEF home position (FK): {self._home_position}")
             self.logger.info(f"EEF start position (FK with rpy=0): {self._start_position}")
 
-        # Set gripper_open_readout
-        self.robot_config.gripper_open_readout = config.gripper_open_readout
-        self.logger.info(f"Set gripper_open_readout to: {self.robot_config.gripper_open_readout}")
+        # Gripper calibration applies to the SDK's own gripper motor only. With an
+        # external gripper there is no CAN id 8 to calibrate, and the value would
+        # just be inert log noise suggesting otherwise.
+        if self._gripper is None:
+            self.robot_config.gripper_open_readout = config.gripper_open_readout
+            self.logger.info(f"Set gripper_open_readout to: {self.robot_config.gripper_open_readout}")
 
         # Controller config - select based on control mode
         if config.control_mode == ARX5ControlMode.CARTESIAN_CONTROL:
@@ -263,8 +284,52 @@ class ARX5Follower(Robot):
         # Background send/recv setting
         self.controller_config.background_send_recv = use_background
 
+        # External cameras — with taccap_follower auto-discover mode, resolve the
+        # wrist camera + GSPS tactile SNs from hardware and inject them into
+        # config.cameras before building. observation_features is a
+        # cached_property accessed later, so it sees the completed cameras dict.
+        if getattr(config, "_taccap_autodiscover", False):
+            self._inject_taccap_cameras()
+        elif getattr(config, "_serial_autodiscover", False):
+            self._inject_serial_gripper_cameras()
         self.cameras = make_cameras_from_configs(config.cameras)
         np.set_printoptions(precision=3, suppress=True)
+
+    @property
+    def _gripper_side(self) -> str:
+        """The side this arm's gripper reports itself as.
+
+        A single arm has no side of its own, but the gripper does — it is stamped
+        on the block in the recipe and burned into the unit's firmware SN. Camera
+        keys follow it (``<side>_wrist``), which is what keeps a single-arm
+        dataset's schema interchangeable with a bimanual one's.
+        """
+        return getattr(self.config.gripper, "side", "left")
+
+    def _inject_taccap_cameras(self) -> None:
+        """Auto-discover this arm's TacCap wrist + GSPS tactile devices into
+        ``config.cameras``. Called only in taccap_follower auto-discover mode."""
+        mcu_devices = inject_taccap_cameras(
+            self.config.cameras,
+            sides=(self._gripper_side,),
+            enable_tactile=self.config.gripper.enable_tactile,
+            logger=self.logger,
+            undistort_wrist=self.config.gripper.undistort_wrist,
+            fisheye_balance=self.config.gripper.fisheye_balance,
+        )
+        # The sweep already resolved the gripper's MCU path; pin it so the
+        # driver's connect() skips a second scan of the same bus.
+        for found_side, mcu_device in mcu_devices.items():
+            adopt_taccap_mcu_device(self._gripper, found_side, mcu_device, self.logger)
+
+    def _inject_serial_gripper_cameras(self) -> None:
+        """Same as _inject_taccap_cameras for serial (parallel-jaw) grippers."""
+        inject_serial_gripper_cameras(
+            self.config.cameras,
+            sides=(self._gripper_side,),
+            enable_tactile=self.config.gripper.enable_tactile,
+            logger=self.logger,
+        )
 
     @property
     def _motors_ft(self) -> dict[str, type]:
@@ -351,6 +416,14 @@ class ARX5Follower(Robot):
         self._is_connected = True
         # Set log level
         self.set_log_level(self.config.log_level)
+
+        # Connect the external gripper before cameras: the wrist fisheye
+        # intrinsics are read off the gripper's MCU while it is open, and the
+        # camera needs them before building its remap tables.
+        if self._gripper is not None:
+            self.logger.info(f"Connecting gripper ({type(self._gripper).__name__})...")
+            self._gripper.connect()
+        attach_wrist_fisheye_calibration(self.cameras, {self._gripper_side: self._gripper}, self.logger)
 
         # Reset to home using SDK method
         self.reset_to_home()
@@ -447,13 +520,51 @@ class ARX5Follower(Robot):
             raise ValueError("get_start_eef_pose requires CARTESIAN_CONTROL mode")
         return self._start_position_eef
 
+    def _read_gripper_pos(self, sdk_gripper_pos: float) -> float:
+        """Normalized [0, 1] gripper position: external gripper if present, else SDK readout."""
+        if self._gripper is not None and getattr(self._gripper, "is_connected", False):
+            return float(self._gripper.get_gripper_position())
+        return float(sdk_gripper_pos)
+
+    def _write_gripper_pos(self, value: float) -> bool:
+        """Send a normalized [0, 1] gripper command to the external gripper.
+
+        Returns True when the command was routed to an external gripper, False
+        when the arm's own SDK gripper motor should handle it.
+        """
+        if self._gripper is None:
+            return False
+        if not getattr(self._gripper, "is_connected", False):
+            return True
+        self._gripper.set_gripper_position(float(value))
+        return True
+
+    def get_current_tcp_pose_quat(self) -> np.ndarray:
+        """Current TCP pose as ``[x, y, z, qw, qx, qy, qz, gripper_pos]``.
+
+        The quaternion flavour ``pico4`` and the shared Cartesian teleop/record
+        loops re-sync from (``reset_to_pose(pose[:7], pose[7])``). Derived from
+        the SDK's Euler ``pose_6d()`` through the same ZYX conversion
+        :func:`_euler_pose_to_tcp_6d` uses for the observation schema.
+        """
+        if not self._is_connected:
+            raise DeviceNotConnectedError(f"{self} is not connected.")
+        if self.config.control_mode != ARX5ControlMode.CARTESIAN_CONTROL:
+            raise ValueError("get_current_tcp_pose_quat requires CARTESIAN_CONTROL mode")
+        eef_state = self.arm.get_eef_state()
+        x, y, z, roll, pitch, yaw = (float(v) for v in np.asarray(eef_state.pose_6d()).reshape(6))
+        quat = normalize_quaternion(euler_to_quaternion(roll, pitch, yaw), input_format="wxyz")
+        gripper_pos = self._read_gripper_pos(float(eef_state.gripper_pos))
+        return np.array([x, y, z, *quat, gripper_pos], dtype=np.float64)
+
     def get_current_tcp_pose_euler(self) -> np.ndarray:
         """Current TCP pose in Euler form, including gripper (same as Flexiv / SpaceMouse init).
 
         Returns:
             ``numpy.ndarray`` of shape ``(7,)``: ``[x, y, z, roll, pitch, yaw, gripper_pos]``.
-            Index ``6`` is the live gripper value from ``get_eef_state().gripper_pos`` (SDK readout),
-            consistent with :meth:`get_observation` / :meth:`send_action` under Cartesian mode.
+            Index ``6`` is the live normalized gripper value (external gripper if
+            configured, else ``get_eef_state().gripper_pos``), consistent with
+            :meth:`get_observation` / :meth:`send_action` under Cartesian mode.
         """
         if not self._is_connected:
             raise DeviceNotConnectedError(f"{self} is not connected.")
@@ -461,7 +572,7 @@ class ARX5Follower(Robot):
             raise ValueError("get_current_tcp_pose_euler requires CARTESIAN_CONTROL mode")
         eef_state = self.arm.get_eef_state()
         pose_6d = np.asarray(eef_state.pose_6d(), dtype=np.float64).reshape(6)
-        gripper_pos = float(eef_state.gripper_pos)
+        gripper_pos = self._read_gripper_pos(float(eef_state.gripper_pos))
         # [x, y, z, roll, pitch, yaw, gripper_pos]
         return np.array([*pose_6d, gripper_pos], dtype=np.float32)
 
@@ -477,14 +588,14 @@ class ARX5Follower(Robot):
             eef_state = self.arm.get_eef_state()
             pose_xyzrpy = np.asarray(eef_state.pose_6d(), dtype=np.float64).reshape(6)
             obs_dict.update(_euler_pose_to_tcp_6d(pose_xyzrpy))
-            obs_dict[_CARTESIAN_GRIPPER_KEY] = float(eef_state.gripper_pos)
+            obs_dict[_CARTESIAN_GRIPPER_KEY] = self._read_gripper_pos(float(eef_state.gripper_pos))
         else:
             # Joint mode (including teach mode): get joint state
             joint_state = self.arm.get_joint_state()
             pos = joint_state.pos().copy()
             for i in range(6):  # 6 joints
                 obs_dict[f"joint_{i + 1}.pos"] = float(pos[i])
-            obs_dict["gripper.pos"] = float(joint_state.gripper_pos)
+            obs_dict["gripper.pos"] = self._read_gripper_pos(float(joint_state.gripper_pos))
 
         # Add camera observations
         camera_times = {}
@@ -520,10 +631,17 @@ class ARX5Follower(Robot):
             pose_xyzrpy[5] = yaw
             # Accept either the unified key ("gripper.pos") or the legacy one
             # ("gripper_pos") used by internal trajectory helpers.
+            gpos = None
             if _CARTESIAN_GRIPPER_KEY in action:
-                cmd.gripper_pos = float(action[_CARTESIAN_GRIPPER_KEY])
+                gpos = float(action[_CARTESIAN_GRIPPER_KEY])
             elif "gripper_pos" in action:
-                cmd.gripper_pos = float(action["gripper_pos"])
+                gpos = float(action["gripper_pos"])
+            if gpos is not None and not self._write_gripper_pos(gpos):
+                cmd.gripper_pos = gpos
+            # External gripper: keep the SDK command at 0 (its gripper motor is
+            # disabled anyway); the real command went to the gripper driver.
+            if self._gripper is not None:
+                cmd.gripper_pos = 0.0
             self.arm.set_eef_cmd(cmd)
         else:
             # Joint mode (including teach mode): use joint command
@@ -531,7 +649,11 @@ class ARX5Follower(Robot):
             pos = cmd.pos()
             for i, key in enumerate(self._action_keys):
                 pos[i] = action.get(key, pos[i])
-            cmd.gripper_pos = action.get(self._gripper_key, cmd.gripper_pos)
+            gpos = action.get(self._gripper_key)
+            if gpos is not None and not self._write_gripper_pos(float(gpos)):
+                cmd.gripper_pos = float(gpos)
+            if self._gripper is not None:
+                cmd.gripper_pos = 0.0
             # Debug: Print commands before sending
             # print(
             #     f"Arm command - pos: {cmd.pos()}, gripper: {cmd.gripper_pos}"
@@ -595,7 +717,7 @@ class ARX5Follower(Robot):
         # Fetch the current joint position as starting state
         def _get_current_state() -> np.ndarray:
             state = self.arm.get_joint_state()
-            return np.concatenate([state.pos().copy(), [state.gripper_pos]])
+            return np.concatenate([state.pos().copy(), [self._read_gripper_pos(state.gripper_pos)]])
 
         current = _get_current_state()
 
@@ -692,7 +814,7 @@ class ARX5Follower(Robot):
         # Fetch the current EEF position as starting state
         def _get_current_state() -> np.ndarray:
             state = self.arm.get_eef_state()
-            return np.concatenate([state.pose_6d().copy(), [state.gripper_pos]])
+            return np.concatenate([state.pose_6d().copy(), [self._read_gripper_pos(state.gripper_pos)]])
 
         current = _get_current_state()
 
@@ -749,6 +871,15 @@ class ARX5Follower(Robot):
         if not self.is_connected:
             raise DeviceNotConnectedError(f"{self} is not connected.")
 
+        # Open the external gripper before the arm returns home so the jaws get
+        # out of the way while the arm moves.
+        if self._gripper is not None:
+            try:
+                self._gripper.set_gripper_position(1.0)
+                self.logger.info("Gripper: open command sent.")
+            except Exception as e:
+                self.logger.warn(f"Gripper open command failed (non-fatal): {e}")
+
         # Reset to home and set to damping mode for safety
         try:
             self.logger.info("Disconnecting arm...")
@@ -761,6 +892,13 @@ class ARX5Follower(Robot):
             self.logger.info("✅ Arm set to damping mode for safety")
         except Exception as e:
             self.logger.warn(f"Arm disconnect failed: {e}")
+
+        # Disconnect the external gripper.
+        if self._gripper is not None:
+            try:
+                self._gripper.disconnect()
+            except Exception as e:
+                self.logger.warn(f"Gripper disconnect error: {e}")
 
         # Disconnect cameras
         for cam in self.cameras.values():
@@ -795,6 +933,24 @@ class ARX5Follower(Robot):
         # Set log level for arm if connected
         if self.arm is not None:
             self.arm.set_log_level(log_level)
+
+    def reset_to_initial_position(self) -> None:
+        """Drive the arm back to the start pose (blocking).
+
+        The shared Cartesian teleop and record loops call this on a reset
+        trigger, then re-sync the teleoperator from
+        ``get_current_tcp_pose_quat()``. ARX5 has no background servo thread, so
+        the trajectory runs inline and ``rt_moving`` stays False on purpose.
+        """
+        if not self._is_connected:
+            raise DeviceNotConnectedError(f"{self} is not connected.")
+        self.smooth_go_start()
+        self._reset_generation += 1
+
+    @property
+    def reset_generation(self) -> int:
+        """Count of finished resets; the shared loops re-sync teleop when it changes."""
+        return self._reset_generation
 
     def reset_to_home(self):
         """Reset arm to home position"""
@@ -927,7 +1083,7 @@ class ARX5Follower(Robot):
         # Always use Joint space for duration calculation (consistent units in radians)
         # This follows SDK's reset_to_home logic which uses joint position error
         state = self.arm.get_joint_state()
-        current = np.concatenate([state.pos(), [state.gripper_pos]])
+        current = np.concatenate([state.pos(), [self._read_gripper_pos(state.gripper_pos)]])
 
         # Calculate maximum position error (excluding gripper)
         max_error = np.abs(current[:6] - target[:6]).max()

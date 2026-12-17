@@ -118,6 +118,8 @@ from lerobot.datasets.video_utils import VideoEncodingManager
 from lerobot.robots import (  # noqa: F401
     Robot,
     RobotConfig,
+    arx5_follower,
+    bi_arx5,
     bi_elite_cs66_rt,
     bi_flexiv_rizon4_rt,
     bi_rebot_b601_rt,
@@ -908,6 +910,14 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
         if teleop_type == "pico4" and cfg.robot.type == "flexiv_rizon4_rt":
             robot.connect(go_to_start=True)
             logger.info(f"Start EEF pose: {robot.get_current_tcp_pose_quat()}")
+        elif (cfg.robot.type, teleop_type) in (
+            ("bi_arx5", "bi_pico4"),
+            ("arx5_follower", "pico4"),
+        ):
+            # ARX5 drives to its start pose before the teleoperator is seeded,
+            # so the VR controllers integrate from where the arms actually are.
+            robot.connect(go_to_start=True)
+            logger.info(f"ARX5 start pose: {robot.get_current_tcp_pose_quat()}")
         elif (
             teleop_type == "bi_pico4"
             and cfg.robot.type in ("bi_flexiv_rizon4_rt", "bi_elite_cs66_rt")
@@ -939,6 +949,13 @@ def record(cfg: RecordConfig) -> LeRobotDataset:
             if teleop_type == "pico4" and cfg.robot.type == "flexiv_rizon4_rt":
                 teleop.connect(current_tcp_pose_quat=robot.get_current_tcp_pose_quat())
                 logger.info("Teleop initialized with robot EEF pose.")
+            elif cfg.robot.type == "bi_arx5" and teleop_type == "bi_pico4":
+                left_pose, right_pose = robot.get_current_tcp_pose_quat()
+                teleop.connect(left_tcp_pose_quat=left_pose, right_tcp_pose_quat=right_pose)
+                logger.info("BiARX5 + BiPico4: teleop seeded from both TCP poses")
+            elif cfg.robot.type == "arx5_follower" and teleop_type == "pico4":
+                teleop.connect(current_tcp_pose_quat=robot.get_current_tcp_pose_quat())
+                logger.info("ARX5 + Pico4: teleop seeded from current TCP pose")
             elif teleop_type == "bi_pico4" and cfg.robot.type in (
                 "bi_flexiv_rizon4_rt",
                 "bi_elite_cs66_rt",

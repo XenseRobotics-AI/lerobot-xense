@@ -14,12 +14,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 
 from lerobot.cameras import CameraConfig
 from lerobot.cameras.realsense import RealSenseCameraConfig
 from lerobot.cameras.xense import XenseOutputType, XenseTactileCameraConfig
+from lerobot.grippers import GripperConfig
 from lerobot.robots.config import RobotConfig
 
 
@@ -76,14 +77,71 @@ class BiARX5Config(RobotConfig):
     gripper_open_readout: list[float] = field(default_factory=lambda: [-3.4, -3.4])
     enable_tactile: bool = True
 
-    # Position settings (Joint space: 6 joints + gripper)
+    # Position settings (Joint space: 6 joints + gripper). `start_position=None`
+    # (and only None) means "use the control mode's default", filled in by the
+    # driver's __init__; a recipe that names a pose keeps it.
     home_position: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
 
-    start_position: list[float] = field(default_factory=lambda: [0.0, 0.948, 0.858, -0.573, 0.0, 0.0, 1.57])
+    start_position: list[float] | None = None
     # Camera configuration
     cameras: dict[str, CameraConfig] = field(default_factory=lambda: {})
 
+    # ── Grippers ── One `gripper:` block in the recipe describes BOTH arms; the two
+    # are always a matched pair, and each backend resolves its own side at connect
+    # (serial: board-SN parity, odd → left; taccap: the firmware-burned SN). The
+    # block is cloned per side in __post_init__ with `side` stamped, so nothing in
+    # the recipe has to name a side.
+    #
+    # The block is typed (see lerobot.grippers.GripperConfig), so `type: serial`
+    # with a taccap knob in it — or a typo — is rejected at parse time instead of
+    # being silently ignored.
+    #
+    # None = no gripper on either arm. Set {side}_use_gripper=False to drop just one.
+    gripper: GripperConfig | None = None
+    left_use_gripper: bool = True
+    right_use_gripper: bool = True
+
+    # Auto-created in __post_init__ (do not set directly)
+    left_gripper: GripperConfig | None = field(default=None, init=False)
+    right_gripper: GripperConfig | None = field(default=None, init=False)
+    # Set in __post_init__ from the gripper block's own auto_discover_cameras flag:
+    # when on, the wrist/tactile cameras are sniffed by the robot at connect rather
+    # than pinned in the recipe.
+    _taccap_autodiscover: bool = field(default=False, init=False)
+    _serial_autodiscover: bool = field(default=False, init=False)
+
+    def _side_gripper(self, side: str, use_gripper: bool) -> GripperConfig | None:
+        """The shared ``gripper`` block with ``side`` stamped, or None for no gripper."""
+        if not use_gripper or self.gripper is None:
+            return None
+        return replace(self.gripper, side=side)
+
+    @property
+    def _autodiscover_cameras(self) -> bool:
+        """True when the driver, not the recipe, supplies wrist + tactile cameras."""
+        return self._taccap_autodiscover or self._serial_autodiscover
+
     def __post_init__(self):
+        # ── Per-side gripper configs ── clone the shared block, stamping the side.
+        self.left_gripper = self._side_gripper("left", self.left_use_gripper)
+        self.right_gripper = self._side_gripper("right", self.right_use_gripper)
+
+        # With auto-discovery on, the wrist + tactile cameras travel with the
+        # gripper, so the robot sniffs them at connect and the recipe pins only
+        # `head`. Otherwise the recipe pins every camera.
+        gt = self.gripper.type if self.gripper is not None else None
+        discover = self.gripper is not None and self.gripper.auto_discover_cameras
+        self._taccap_autodiscover = discover and gt == "taccap_follower"
+        self._serial_autodiscover = discover and gt == "serial"
+
+        # Legacy default cameras: only fill when the recipe pinned none. The
+        # old hard-coded bench (RealSense wrists + Xense tactile) is preserved
+        # for recipes that do not use the gripper block.
+        if not self.cameras and not self._autodiscover_cameras:
+            self._fill_legacy_default_cameras()
+        pass
+
+    def _fill_legacy_default_cameras(self) -> None:
         # Camera configuration based on tactile sensors setting.
         # Tactile keys are `<arm>_tactile_<finger>`; the finger is the sensor
         # serial's trailing-digit parity (odd -> left jaw, even -> right), the

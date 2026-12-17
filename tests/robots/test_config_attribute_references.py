@@ -40,6 +40,8 @@ ROBOTS = [
     ("bi_elite_cs66_rt", "config_bi_elite_cs66_rt", "BiEliteCS66RTConfig"),
     ("flexiv_rizon4_rt", "config_flexiv_rizon4_rt", "FlexivRizon4RTConfig"),
     ("elite_cs66_rt", "config_elite_cs66_rt", "EliteCS66RTConfig"),
+    ("bi_arx5", "config_bi_arx5", "BiARX5Config"),
+    ("arx5_follower", "config_arx5_follower", "ARX5FollowerConfig"),
 ]
 
 

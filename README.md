@@ -367,6 +367,23 @@ sudo setcap cap_sys_nice+ep "$PY_EXE"
 getcap "$PY_EXE"  # should show: cap_sys_nice+ep
 ```
 
+### ARX5 with a TacCap end effector
+
+An X5 fitted with a TacCap RS00 is not the stock ARX5: the factory gripper is
+gone, and a TacCap is driven by lerobot's `taccap_follower` gripper backend, not
+by the ARX5 SDK's CAN gripper motor. Use arm preset **`X5_taccap_rs00`** rather
+than `X5` — it keeps the X5 kinematics, sets `gripper_motor_type = NONE` so the
+SDK stops addressing CAN id 8, and points at a URDF whose `link6` carries the
+TacCap's mass so gravity compensation accounts for it. Configured with an
+external gripper but left on the stock `X5` preset, the arm refuses to construct
+rather than fight the gripper for the same motor id.
+
+Start from [`recipes/teleop/bi_arx5/template-taccap.yaml`](recipes/teleop/bi_arx5/template-taccap.yaml)
+(or the [record template](recipes/record/bi_arx5/test-taccap.yaml)) and fill its
+`FILL-` values; see [the recipe guide](recipes/README.md#arx5--taccap-rs00).
+`gripper.pos` is normalized [0, 1] (0.0 = closed, 1.0 = open) on observations and
+actions alike.
+
 ## 🚀 Running teleop & record (recipes)
 
 Teleoperation and recording are driven by **recipe** YAML files under
@@ -626,7 +643,7 @@ dataset: { obs[t-1],  action = current_as_action }   # shifted frame
 prev_observation_frame = obs[t]
 ```
 
-The action is extracted from the current observation using the same keys as `robot.action_features`. This records where the robot actually moved to, not what the teleop commanded — the same shifted-frame convention used by `bi_arx5_record_loop`.
+The action is extracted from the current observation using the same keys as `robot.action_features`. This records where the robot actually moved to, not what the teleop commanded — the shifted-frame convention shared by the RT record loops (`flexiv_rizon4_rt_record_loop`, `elite_cs66_rt_record_loop`, `rebot_b601_rt_record_loop`). ARX5 has no background servo thread and keeps the unshifted `record_loop`.
 
 ### Per-Frame Decision Table
 
