@@ -1,0 +1,122 @@
+# Record recipe — bimanual ARX5 (X5) + Bi-Pico4, with TacCap RS00 follower
+# grippers. A short smoke-test recording, not a task.
+#   lerobot-record --config_path=recipes/record/bi_arx5/test-taccap.yaml
+#
+# TEMPLATE — NOT A BENCH. Every `FILL-...` value below is bench hardware this
+# file's author did not have: copy this file to <bench>-taccap.yaml, fill them
+# from the arms and grippers in front of you, and delete this paragraph.
+#
+# The placeholders are deliberately the wrong *type*, not a plausible wrong
+# value, so this file is rejected while the config is still being parsed and
+# never reaches an arm. A template that half-works on the wrong bench is worse
+# than one that refuses.
+#
+# NOT yet run on any bench with TacCap end effectors.
+#
+# The end effector is NOT the ARX5 factory gripper: it is a TacCap RS00 driven by
+# lerobot's `taccap_follower` gripper backend, so the ARX5 SDK must not talk to
+# CAN motor id 8. `X5_taccap_rs00` is the X5 preset with
+# `gripper_motor_type = NONE` and the URDF that carries the gripper's mass in
+# link6 (see third_party/ARX5_SDK/tools/make_taccap_urdf.py).
+#
+# Self-contained: this file carries both the bench hardware and the run's tuning.
+# Anything not listed uses the dataclass default.
+#
+# The robot:/teleop: blocks mirror recipes/teleop/bi_arx5/template-taccap.yaml
+# (same bench) — keep the two in sync.
+
+robot:
+  type: bi_arx5
+
+  # ── Arm identity ───────────────────────────────────────────────────────────
+  # `X5_taccap_rs00` = X5 kinematics + TacCap mass, no CAN gripper motor.
+  left_arm_model: X5_taccap_rs00
+  right_arm_model: X5_taccap_rs00
+  # SocketCAN interfaces from `bash setup_can.sh` (/dev/arxcan1 -> can1,
+  # /dev/arxcan3 -> can3). One arm per interface, both at 1 Mbit.
+  left_arm_port: can1
+  right_arm_port: can3
+
+  # ── Cameras ─────────────────────────────────────────────────────────────────
+  # Only the scene camera is pinned: with auto_discover_cameras on (below) the
+  # robot sniffs the wrist + GSPS tactile cameras off each gripper's USB hub at
+  # connect and keys them after the gripper's own side — `left_wrist`,
+  # `left_tactile_left`, `left_tactile_right` for the block below.
+  cameras:
+    head:
+      type: intelrealsense
+      serial_number_or_name: "FILL-realsense-serial"
+      fps: 30
+      width: 640
+      height: 480
+      warmup_s: 1
+      use_depth: false
+
+  # ── Control ─────────────────────────────────────────────────────────────────
+  control_mode: cartesian_control
+  preview_time: 0.03 # s; joint-control interpolation lookahead (cartesian uses the SDK's 0.1 s)
+  log_level: INFO
+
+  # ── Poses ───────────────────────────────────────────────────────────────────
+  # Seven values per arm [J1..J6, gripper] in RADIANS, gripper normalized
+  # [0, 1]. Both arms use the same start/home pose. `None` (omit the line)
+  # falls back to the control mode's stock pose, which is only right for a
+  # bench that happens to match it — fill these from your own bench. The
+  # episode reset drives both arms back to `start_position`.
+  start_position: "FILL-seven-values-J1..J6-plus-gripper-in-radians"
+  home_position: "FILL-seven-values-J1..J6-plus-gripper-in-radians"
+
+  # ── Gripper ── One block for both arms; `side` is stamped per arm at build time.
+  # Both grippers -> xense.taccap FollowerGripper (matched pair, single switch).
+  # auto_discover_cameras sniffs the wrist + GSPS tactile SNs off each gripper's
+  # USB hub at connect, which is why only the head camera is pinned above.
+  gripper:
+    type: taccap_follower
+    # force_position is the only controller value; the ControlLoop generation
+    # (kp/kd/feedforward_torque/control_hz/submit_phase/rated_*/stall_*) was
+    # removed with the SDK's ControlLoop. Low-level Motor.set_* calls cannot run
+    # concurrently with a controller.
+    controller: force_position   # also the default
+    # Motor-status stream rate; the controller submits one frame per status frame.
+    motor_stream_hz: 100            # valid range: 1..100 Hz
+    print_status: true              # one-click switch: true | false
+    status_print_hz: 5.0            # row-content rate; teleop stays 30 Hz, SDK stream 100 Hz
+    # 力矩预算(grasp_torque_nm)只能往下调:默认 null 走 SDK(电机连续堵转额定,
+    # 本机 1.1Nm);往上配会被 connect() 拒绝。close_preload_nm 同样走 SDK 默认。
+    close_speed_radps: 3.0
+    status_timeout_ms: 350
+    # grasp_torque_nm: null           # grasp force; null = SDK default (motor stall rating), set lower to grip lighter
+    auto_discover_cameras: true
+    enable_tactile: true
+    # ── Wrist fisheye rectification ── the intrinsics live in THIS gripper's MCU
+    # flash, so the switch travels with the gripper. Enabling it changes the
+    # wrist image geometry, and therefore the dataset features — start a new
+    # dataset rather than resuming one recorded with the other setting.
+    undistort_wrist: true
+    # fisheye_balance: 0.0                # 0 = calibrated focal length; 1 = 0.70x, widest FOV
+    require_calibrated: true
+    init_open: true
+    # Everything else worth tuning, at its default — uncomment to change.
+    # side: left                          # stamped automatically per arm — do not set here
+    # mcu_device: null                    # explicit MCU path; the arm fills this from discovery
+  left_use_gripper: true
+  right_use_gripper: true
+
+teleop:
+  type: bi_pico4
+  pos_sensitivity: 1.0
+  ori_sensitivity: 1.0
+
+dataset:
+  repo_id: Xense/bi_arx5_taccap_test
+  single_task: "test-taccap"
+  fps: 30 # must equal teleop fps
+  episode_time_s: 60
+  reset_time_s: 30
+  num_episodes: 2 # smoke test
+  video: true
+  push_to_hub: false
+
+# ── Record loop (top level) ──
+display_data: false
+resume: false

@@ -19,6 +19,7 @@ from enum import Enum
 
 from lerobot.cameras import CameraConfig
 from lerobot.cameras.realsense import RealSenseCameraConfig
+from lerobot.grippers import GripperConfig
 from lerobot.robots.config import RobotConfig
 
 
@@ -78,23 +79,51 @@ class ARX5FollowerConfig(RobotConfig):
     # Position settings (Joint space: 6 joints + gripper)
     home_position: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
 
-    # Start position; set in __post_init__ from control_mode.
-    start_position: list[float] = field(default_factory=lambda: [0.0, 0.967, 1.290, -0.970, 0.0, 0.0, 0.0])
+    # Start position; `None` (and only `None`) means "use this control mode's
+    # default", filled in __post_init__. A recipe that names a pose keeps it —
+    # __post_init__ used to overwrite unconditionally, so a bench recipe
+    # silently recorded the stock pose instead of the one it spelled out.
+    start_position: list[float] | None = None
 
     # Camera configuration
     cameras: dict[str, CameraConfig] = field(default_factory=lambda: {})
 
-    def __post_init__(self):
-        # Set start_position from control_mode
-        # default start position is [0.0, 0.948, 0.858, -0.573, 0.0, 0.0, 0.0]
-        # modified cartesian start position is [0.0, 0.967, 1.290, -0.970, 0.0, 0.0, 0.0]
-        if self.control_mode == ARX5ControlMode.JOINT_CONTROL:
-            self.start_position = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.57]
-        else:
-            self.start_position = [0.0, 0.967, 1.290, -0.970, 0.0, 0.0, 0.0]
+    # ── Gripper ── Typed block (see lerobot.grippers.GripperConfig); for a
+    # single arm the gripper carries its own `side`, which is what names its
+    # camera keys (`<side>_wrist`). None = no gripper; `gripper.pos` is then
+    # absent from the feature schema.
+    gripper: GripperConfig | None = None
 
-        # Default camera configuration if not provided
-        if not self.cameras:
+    # Set in __post_init__ from the gripper block's own auto_discover_cameras flag:
+    # when on, the wrist/tactile cameras are sniffed by the robot at connect rather
+    # than pinned in the recipe.
+    _taccap_autodiscover: bool = field(default=False, init=False)
+    _serial_autodiscover: bool = field(default=False, init=False)
+
+    @property
+    def _autodiscover_cameras(self) -> bool:
+        """True when the driver, not the recipe, supplies wrist + tactile cameras."""
+        return self._taccap_autodiscover or self._serial_autodiscover
+
+    def __post_init__(self):
+        # Fill the control mode's default start pose only when the recipe left it
+        # unset. Joint control opens the gripper (normalized 1.0); Cartesian uses
+        # the candle pose the wrist camera was calibrated against.
+        if self.start_position is None:
+            if self.control_mode == ARX5ControlMode.JOINT_CONTROL:
+                self.start_position = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+            else:
+                self.start_position = [0.0, 0.967, 1.290, -0.970, 0.0, 0.0, 0.0]
+
+        gt = self.gripper.type if self.gripper is not None else None
+        discover = self.gripper is not None and self.gripper.auto_discover_cameras
+        self._taccap_autodiscover = discover and gt == "taccap_follower"
+        self._serial_autodiscover = discover and gt == "serial"
+
+        # Default camera configuration if not provided. Skipped when the gripper
+        # auto-discovers its own wrist/tactile cameras — those are injected at
+        # connect, and a hard-coded RealSense wrist would just be a stale extra.
+        if not self.cameras and not self._autodiscover_cameras:
             self.cameras = {
                 "head": RealSenseCameraConfig(
                     serial_number_or_name="230322271365",

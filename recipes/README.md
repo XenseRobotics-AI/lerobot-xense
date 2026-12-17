@@ -40,7 +40,34 @@ recipes/
   record/
     bi_elite_cs66_rt/test-{taccap,xgripper}.yaml
     bi_flexiv_rizon4_rt/assemble_box-{taccap,xgripper}.yaml
+    bi_arx5/test-taccap.yaml
 ```
+
+### ARX5 + TacCap RS00
+
+ARX5 has no bench yet, so it ships a **template** on both sides —
+`teleop/bi_arx5/template-taccap.yaml` and `record/bi_arx5/test-taccap.yaml`.
+Both carry `FILL-...` placeholders of the wrong _type_, so they are rejected
+while the config is being parsed and never reach an arm: copy one to
+`<bench>-taccap.yaml`, fill the poses and the head serial, and delete the
+template paragraph.
+
+A TacCap RS00 on an X5 is not a stock ARX5 end effector, and two settings follow
+from that:
+
+- **`left_arm_model`/`right_arm_model: X5_taccap_rs00`**, not `X5`. The preset is
+  the same kinematics with `gripper_motor_type = NONE` (so the SDK stops
+  addressing CAN motor id 8) and a URDF whose `link6` carries the TacCap's mass
+  for gravity compensation. Pairing an external gripper with the stock preset is
+  refused at construction, because the arm and the gripper would both drive id 8.
+- The gripper is a **`gripper:` block** (`type: taccap_follower`), exactly as on
+  the Flexiv/Elite arms — one block, `side` stamped per arm. `gripper.*` is
+  normalized [0, 1] on every path: 0.0 = closed, 1.0 = open.
+
+Rendering the TacCap URDF: `third_party/ARX5_SDK/tools/make_taccap_urdf.py` reads
+the slave model out of tag `v0.4.1` of `XTac-UMI-Description` (or a file named by
+`$TACCAP_URDF`) and merges its mass into `link6`, which is the body the SDK's
+RNE solver actually reaches — adding mass to `eef_link` changes nothing.
 
 ## What goes in a recipe
 

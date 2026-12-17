@@ -825,7 +825,7 @@ install_xense() {
     echo " xensesdk (PyPI) + XGripper"
     echo "══════════════════════════════════════════"
 
-    local XENSESDK_VERSION="2.1.2"
+    local XENSESDK_VERSION="2.3.2"
     local GRIPPER_DIR="$PROJECT_ROOT/third_party/XGripper"
 
     # Check for pyproject.toml, not just the directory: a registered-but-not-

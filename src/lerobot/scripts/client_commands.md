@@ -47,6 +47,18 @@ the arm identity; a real run needs the full hardware block a recipe carries.
 
 ## BiARX5 Robot lerobot-teleoperate command
 
+With a TacCap RS00 end effector, use a recipe — it carries the arm preset
+(`X5_taccap_rs00`, no CAN gripper motor), the `gripper:` block and the head
+camera. See [`recipes/README.md`](../../../recipes/README.md):
+
+```bash
+lerobot-teleoperate --config_path=recipes/teleop/bi_arx5/template-taccap.yaml
+```
+
+The flag form below spells out only the arm identity, and pairs `bi_arx5` with
+`mock_teleop`, which is the passive joint-monitor loop — it displays joint state
+but commands nothing:
+
 ```bash
 lerobot-teleoperate \
     --robot.type=bi_arx5 \
@@ -86,6 +98,15 @@ lerobot-teleoperate \
 ```
 
 ## BiARX5 Robot lerobot-record command
+
+With a TacCap RS00 end effector, use the recipe (fill its `FILL-` values first):
+
+```bash
+lerobot-record --config_path=recipes/record/bi_arx5/test-taccap.yaml
+```
+
+Recording drives the arms from the teleoperator, so `mock_teleop` collects
+frames the robot never tracked. The example below is the smoke-test wiring:
 
 ```bash
 lerobot-record \
@@ -251,6 +272,10 @@ lerobot-record \
     --dataset.push_to_hub=false \
     --display_data=true
 ```
+
+An ARX5 with a TacCap RS00 end effector needs `--robot.arm_model=X5_taccap_rs00`
+plus a `gripper:` block (a recipe is the sane way to carry both) — see
+[`recipes/README.md`](../../../recipes/README.md).
 
 ## Bimanual Elite CS66 RT + Bi-Pico4 lerobot-record command
 
