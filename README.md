@@ -201,7 +201,7 @@ Image-writer cleanup uses the same exception decorator as the other recording lo
 These recording paths have offline
 regression coverage; validate them on your rig before a collection run.
 
-> `xensesdk` is **not** a submodule — it is installed from PyPI (`xensesdk==2.1.2`,
+> `xensesdk` is **not** a submodule — it is installed from PyPI (`xensesdk==2.3.2`,
 > the published cp312 manylinux wheel, which bundles the patched `libxense_c.so`
 > flash reader). `libpyelite` vendors the Elite CS C++ SDK as its own submodule
 > (`third_party/libpyelite/vendor/elite_cs_sdk`), so no network fetch of the C++ source.
@@ -238,7 +238,7 @@ This step will:
 
 - Update the conda environment from `conda_environment.yaml`
 - Install the main package from `pyproject.toml`
-- Install `xensesdk` from PyPI (`xensesdk==2.1.2`)
+- Install `xensesdk` from PyPI (`xensesdk==2.3.2`)
 - Install the XenseVR PC Service daemon from its `.deb` (~116 MB, fetched from the
   [v0.2.1 release](https://github.com/XenseRobotics-AI/XenseVR-PC-Service/releases/tag/v0.2.1)
   into `/opt/apps/roboticsservice`; override with `XENSEVR_DEB_URL`, or point
