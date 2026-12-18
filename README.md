@@ -224,10 +224,10 @@ bash ./setup_env.sh --mamba lerobot-xense
 mamba activate lerobot-xense
 ```
 
-> The default env name baked into `conda_environment.yaml` is
-> `lerobot-xense-py312`. You can pass a different name to `--mamba`,
-> but the rest of this README and the openpi project assume
-> `lerobot-xense-py312`.
+> The default environment is `lerobot-xense`. If it already exists, skip
+> creation and run `conda activate lerobot-xense` in your current shell.
+> Creating an environment again replaces it. The installer refuses to update
+> `base` because updating its packages can remove the package manager itself.
 
 **Step 3:** 📦 Install LeRobot-Xense and hardware SDK bindings:
 

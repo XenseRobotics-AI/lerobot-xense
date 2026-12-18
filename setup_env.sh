@@ -1190,23 +1190,34 @@ USAGE
         echo "[INFO] Selected hardware SDKs: (core only — no hardware bindings)"
     fi
 
-    # Get the currently activated conda environment name
-    if [[ -z "${CONDA_DEFAULT_ENV}" ]]; then
-        echo "Error: No conda/mamba environment is currently activated."
-        echo "Please activate an environment first with: conda/mamba activate <env_name>"
+    # Updating the manager's own environment can remove mamba before the pip phase.
+    if [[ -z "${CONDA_DEFAULT_ENV:-}" || -z "${CONDA_PREFIX:-}" ]]; then
+        echo "[ERROR] Activate the project environment first: conda activate lerobot-xense"
         exit 1
     fi
     ENV_NAME=${CONDA_DEFAULT_ENV}
+    if [[ "$ENV_NAME" == base || "$ENV_NAME" == root ||
+          "$CONDA_PREFIX" -ef "${MAMBA_ROOT_PREFIX:-}" ||
+          ( -n "${CONDA_EXE:-}" && "$CONDA_PREFIX" -ef "${CONDA_EXE%/*}/.." ) ]]; then
+        echo "[ERROR] Refusing to install into the Conda base environment ($CONDA_PREFIX)."
+        echo "Run: conda activate lerobot-xense"
+        echo "Then retry the same --install command."
+        exit 1
+    fi
+    if [[ ! -x "$CONDA_PREFIX/bin/python" || ! "$CONDA_PREFIX/bin/python" -ef "$(command -v python)" ]]; then
+        echo "[ERROR] Python does not match CONDA_PREFIX=$CONDA_PREFIX. Reactivate the project environment."
+        exit 1
+    fi
 
     # Detect conda/mamba command
-    if [ -f "$HOME/miniforge3/etc/profile.d/conda.sh" ]; then
+    if [[ -f "$HOME/miniforge3/etc/profile.d/conda.sh" ]] && command -v mamba >/dev/null; then
         CONDA_CMD="mamba"
     else
         CONDA_CMD="conda"
     fi
 
     echo "[INFO] Updating conda environment '$ENV_NAME' from: $CONDA_ENV_FILE"
-    if ! $CONDA_CMD env update -f "$CONDA_ENV_FILE" -n "$ENV_NAME"; then
+    if ! $CONDA_CMD env update -f "$CONDA_ENV_FILE" -p "$CONDA_PREFIX"; then
         echo "[ERROR] Failed to update conda environment '$ENV_NAME' from: $CONDA_ENV_FILE"
         exit 1
     fi
@@ -1228,7 +1239,7 @@ USAGE
     # Exported as well as recorded, so the rest of THIS run also ignores it --
     # otherwise uv can see a ~/.local copy, consider the requirement satisfied,
     # and skip installing the package into the env.
-    $CONDA_CMD env config vars set PYTHONNOUSERSITE=1 -n "$ENV_NAME" >/dev/null
+    $CONDA_CMD env config vars set PYTHONNOUSERSITE=1 -p "$CONDA_PREFIX" >/dev/null
     export PYTHONNOUSERSITE=1
     echo "[INFO] PYTHONNOUSERSITE=1 set for '$ENV_NAME' (ignores ~/.local site-packages)."
     # NOTE: do NOT upgrade pip here. `pip` is a conda dependency
