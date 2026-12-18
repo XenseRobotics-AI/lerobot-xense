@@ -205,7 +205,7 @@ regression coverage; validate them on your rig before a collection run.
 > `xensesdk` is **not** a submodule — it is installed from PyPI (`xensesdk==2.1.2`,
 > the published cp312 manylinux wheel, which bundles the patched `libxense_c.so`
 > flash reader). `libpyelite` vendors the Elite CS C++ SDK as its own submodule
-> (`third_party/libpyelite/vendor/elite_cs_sdk`), so no network fetch of the C++ source.
+> (`third_party/libpyelite/vendor/elite_cs_sdk`). Git fetches missing commits during submodule updates.
 
 > **`xensevr_pc_service_sdk` (Pico4 teleop/tracker) has no submodule either.** Its
 > pybind11 sources live in-repo under
@@ -247,7 +247,40 @@ This step will:
 - Build and install the SDK packages supported by `setup_env.sh`: `pyarx`, `rebot_rt`, `flexiv_rt`, `xensevr_pc_service_sdk` (built against the `.deb`'s client SDK), `xgripper`, `libpyelite` (Elite CS SDK + native Pink IK, built from its submodule), `xense-roboguard` (station collision checks), and `xense.taccap` (TacCap UMI gripper)
 - Configure SpaceMouse udev rules and HID permissions automatically
 
-> You will be prompted for `sudo` password during installation (for ARX5 real-time capability and udev rules).
+> Installation may prompt for `sudo` when configuring real-time scheduling or udev rules.
+
+#### Elite CS66 and RoboGuard updates
+
+After updating the main checkout, stop teleoperation and recording. Activate the
+dedicated station environment and run the following commands at the repository root.
+
+```bash
+conda activate lerobot-xense
+bash ./setup_env.sh --update-elite
+python scripts/verify_elite_install.py --require-rt
+```
+
+Both `--update-elite` and `--install --elite` initialize and update
+`third_party/libpyelite` and `third_party/xense-roboguard` recursively to the
+commits pinned by this checkout. Both build fresh wheels and reinstall them
+in the active environment with Pinocchio 4.1.0. The update command leaves
+TacCap, Pico4 and the base Conda package set alone. For a new station use
+`bash ./setup_env.sh --install --elite --taccap --pico4`.
+
+The installer checks both native build revisions, the Python sources and the
+controller script. It installs `libcap2-bin` if needed and requests
+`CAP_SYS_NICE` on the environment's Python interpreter for FIFO scheduling.
+The permission applies to every program launched with that interpreter. A
+shared Python binary or one with other capabilities is left unchanged.
+
+The offline probe runs a temporary thread without connecting to a robot.
+The default result on Linux is `policy=1, priority=40` for `SCHED_FIFO`.
+If permission is denied, the installer warns and the sender retains inherited
+scheduling. The standalone check with `--require-rt` exits with an error in
+that case. Set `robot.sender_rt_priority` in the recipe to 1 through 99, or
+0 to inherit scheduling. The probe checks the default priority.
+To inspect live senders, look for `elite-send`, `elite-send-l` or
+`elite-send-r` in `ps -T -p PID -o tid,cls,rtprio,comm`.
 
 For **reBot B601 DM/RS**, an existing LeRobot environment can install or rebuild
 just `rebot_rt` with the following command from the repository root:

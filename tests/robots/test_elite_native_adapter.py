@@ -4,6 +4,7 @@ Most tests need no libpyelite and cover the review fixes for PR #30 on every
 host. Native configuration mapping tests require the optional SDK.
 """
 
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,6 +23,7 @@ from lerobot.robots.elite_cs66_rt.elite_cs66_rt import (
     EliteCS66RT,
     _configure_native_driver,
     _derive_controller_tool,
+    _import_elite_sdk,
     _pose6_to_matrix,
 )
 from lerobot.utils.rotation import Rotation
@@ -250,6 +252,29 @@ def test_write_failure_tolerance_reaches_the_native_sender():
     native = _native_cfg()
     _configure_native_driver(native, EliteCS66RTConfig(servo_failure_tolerance_ticks=250), None)
     assert native.max_consecutive_write_failures == 250
+
+
+@pytest.mark.parametrize("cls", [EliteCS66RTConfig, BiEliteCS66RTConfig])
+def test_sender_priority_config(cls):
+    assert cls().sender_rt_priority == 40
+    for value in (-1, 100, True, 40.5):
+        with pytest.raises(ValueError, match="sender_rt_priority"):
+            cls(sender_rt_priority=value)
+
+
+@pytest.mark.parametrize("cls", [EliteCS66RTConfig, BiEliteCS66RTConfig])
+@pytest.mark.parametrize("priority", [0, 1, 55, 99])
+def test_sender_priority_reaches_native_driver(cls, priority):
+    native = _native_cfg()
+    _configure_native_driver(native, cls(sender_rt_priority=priority), None)
+    assert native.sender_rt_priority == priority
+
+
+def test_incompatible_wheel_is_rejected_before_connect(monkeypatch):
+    sdk = SimpleNamespace(EliteDriverConfig=object, __file__="old-wheel/__init__.py")
+    monkeypatch.setitem(sys.modules, "libpyelite", sdk)
+    with pytest.raises(RuntimeError, match="old-wheel.*sender_rt_priority.*--install --elite"):
+        _import_elite_sdk()
 
 
 def test_recipe_speed_cap_only_tightens_the_planner():

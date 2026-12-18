@@ -102,6 +102,7 @@ class BiEliteCS66RTConfig(RobotConfig):
     servoj_time: float = 0.004
     servoj_lookahead_time: float = 0.1
     servoj_gain: int = 300
+    sender_rt_priority: int = 40  # Applied independently to each native sender. 0 inherits scheduling.
     # Preserve the station's reverse-socket receive timeout.
     command_timeout_ms: int = 500
     # Native streaming always runs; this flag selects async vs blocking reset.
@@ -109,7 +110,7 @@ class BiEliteCS66RTConfig(RobotConfig):
     # Host-side stale threshold; validated as command_stale_timeout_s*1000 >=
     # command_timeout_ms so the host keeps feeding (idle) before the controller times out.
     command_stale_timeout_s: float = 0.5
-    # Deprecated compatibility field; no Python FIFO threads are created.
+    # Deprecated Python compatibility field. Use sender_rt_priority for native senders.
     servo_fifo_scheduling: bool = False
     # Joint-reference duration; completion additionally requires fresh measured
     # joint angle and speed within tolerance throughout the stable dwell.
@@ -364,6 +365,8 @@ class BiEliteCS66RTConfig(RobotConfig):
             tool = getattr(self, name)
             if tool is not None and (len(tool) != 16 or not all(math.isfinite(v) for v in tool)):
                 raise ValueError(f"{name} must be a finite row-major 4x4 transform")
+        if type(self.sender_rt_priority) is not int or not 0 <= self.sender_rt_priority <= 99:
+            raise ValueError("sender_rt_priority must be 0 (inherit) or an integer from 1 to 99 (SCHED_FIFO)")
         if not 0.004 <= self.servoj_time <= 0.01:
             raise ValueError(
                 f"servoj_time must be in [0.004, 0.01] s, got {self.servoj_time}: the native planner "
