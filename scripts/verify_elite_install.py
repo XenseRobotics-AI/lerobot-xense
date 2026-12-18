@@ -24,7 +24,7 @@ def verify_checkout() -> dict[Path, str]:
     for parent, submodule in ((ROOT, ELITE), (ROOT, GUARD), (ELITE, SDK)):
         pin = revision(parent, f":{submodule.relative_to(parent)}")
         if not (submodule / ".git").exists() or revision(submodule, "HEAD") != pin:
-            raise SystemExit(f"{submodule.name} must be at {pin}. Run ./setup_env.sh --update-elite")
+            raise SystemExit(f"{submodule.name} must be at {pin}. Run ./setup_env.sh --install --elite")
         pins[submodule] = pin
     return pins
 
@@ -34,7 +34,7 @@ def verify_wheel(module, checkout: Path, pins: dict[Path, str]) -> None:
     revision = getattr(native, "BUILD_REVISION", "unknown")
     print(f"[elite] {module.__name__} revision={revision} extension={native.__file__}")
     if checkout in pins and revision != pins[checkout]:
-        raise SystemExit(f"Expected {checkout.name} {pins[checkout]}. Run ./setup_env.sh --update-elite")
+        raise SystemExit(f"Expected {checkout.name} {pins[checkout]}. Run ./setup_env.sh --install --elite")
     package = Path(module.__file__).resolve().parent
     source = checkout / "libpyelite" if checkout == ELITE else checkout / "python/xense_roboguard"
     files = list(source.glob("*.py"))
@@ -43,7 +43,7 @@ def verify_wheel(module, checkout: Path, pins: dict[Path, str]) -> None:
     for original in files:
         installed = package / original.name
         if not installed.is_file() or installed.read_bytes() != original.read_bytes():
-            raise SystemExit(f"Installed {installed} differs from {original}. Run ./setup_env.sh --update-elite")
+            raise SystemExit(f"Installed {installed} differs from {original}. Run ./setup_env.sh --install --elite")
 
 
 def verify_install(pins: dict[Path, str], require_rt: bool) -> None:
@@ -60,7 +60,7 @@ def verify_install(pins: dict[Path, str], require_rt: bool) -> None:
         and hasattr(guard, "Station")
         and hasattr(guard, "StepStatus")
     ):
-        raise SystemExit("Incompatible paired Elite and RoboGuard APIs. Run ./setup_env.sh --update-elite")
+        raise SystemExit("Incompatible paired Elite and RoboGuard APIs. Run ./setup_env.sh --install --elite")
 
     priority = elite.EliteDriverConfig().sender_rt_priority
     result = elite._native.probe_sender_scheduling(priority)

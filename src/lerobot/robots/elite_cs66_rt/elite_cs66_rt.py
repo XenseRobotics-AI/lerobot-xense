@@ -62,7 +62,7 @@ def _import_elite_sdk():
     if not hasattr(sdk.EliteDriverConfig, "sender_rt_priority"):
         raise RuntimeError(
             f"Installed libpyelite at {sdk.__file__} lacks sender_rt_priority. "
-            "Run ./setup_env.sh --update-elite in the active environment or ./setup_env.sh --install --elite."
+            "Run ./setup_env.sh --install --elite in the active environment."
         )
     return sdk
 

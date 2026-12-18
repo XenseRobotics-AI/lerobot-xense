@@ -249,23 +249,22 @@ This step will:
 
 > Installation may prompt for `sudo` when configuring real-time scheduling or udev rules.
 
-#### Elite CS66 and RoboGuard updates
+#### Elite CS66 and RoboGuard installation
 
-After updating the main checkout, stop teleoperation and recording. Activate the
-dedicated station environment and run the following commands at the repository root.
+Stop teleoperation and recording before installing. Use the same command for
+initial setup and after changing the main checkout.
 
 ```bash
 conda activate lerobot-xense
-bash ./setup_env.sh --update-elite
+bash ./setup_env.sh --install --elite
 python scripts/verify_elite_install.py --require-rt
 ```
 
-Both `--update-elite` and `--install --elite` initialize and update
-`third_party/libpyelite` and `third_party/xense-roboguard` recursively to the
-commits pinned by this checkout. Both build fresh wheels and reinstall them
-in the active environment with Pinocchio 4.1.0. The update command leaves
-TacCap, Pico4 and the base Conda package set alone. For a new station use
-`bash ./setup_env.sh --install --elite --taccap --pico4`.
+The standard installer updates the Conda environment, LeRobot and Xense
+dependencies. Selecting `--elite` also syncs `third_party/libpyelite` and
+`third_party/xense-roboguard` recursively to the pinned commits, then builds
+and reinstalls both wheels with Pinocchio 4.1.0. To include TacCap and Pico4,
+run `bash ./setup_env.sh --install --elite --taccap --pico4`.
 
 The installer checks both native build revisions, the Python sources and the
 controller script. It installs `libcap2-bin` if needed and requests

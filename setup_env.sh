@@ -1082,7 +1082,6 @@ Usage: ./setup_env.sh <command> [options]
   --install [hardware]   Install base package + hardware SDK bindings.
                          No hardware selector => install ALL (backward compatible).
                          Run `./setup_env.sh --install --help` for the selector list.
-  --update-elite         Sync and rebuild libpyelite and RoboGuard in an existing environment.
   --help, -h             Show this message
 USAGE
 }
@@ -1127,11 +1126,6 @@ elif [[ "$1" == "--mamba" ]]; then
         . "$HOME/mambaforge/etc/profile.d/mamba.sh"
     fi
     create_environment "mamba" "$ENV_NAME" || exit 1
-
-elif [[ "$1" == "--update-elite" ]]; then
-    if [[ $# -ne 1 ]]; then print_general_usage; exit 1; fi
-    export PYTHONNOUSERSITE=1
-    install_elite || exit 1
 
 # Check if the --install parameter is passed
 elif [[ "$1" == "--install" ]]; then

@@ -12,7 +12,7 @@ import pytest
 from scripts import verify_elite_install as verify
 
 
-def test_update_rejects_incomplete_wheel_pair(tmp_path):
+def test_install_rejects_incomplete_wheel_pair(tmp_path):
     shutil.copy(verify.ROOT / "setup_env.sh", tmp_path)
     (tmp_path / "conda_environment.yaml").touch()
     for path in ("libpyelite/vendor/elite_cs_sdk/CMakeLists.txt", "xense-roboguard/pyproject.toml"):
@@ -25,17 +25,23 @@ def test_update_rejects_incomplete_wheel_pair(tmp_path):
     for name, command in {
         "uname": "echo Linux",
         "lsb_release": "echo 24.04",
-        "python": 'touch "${!#}/libpyelite-test.whl"',
-        "uv": 'touch "$CONDA_PREFIX/installed"; exit 1',
+        "conda": "exit 0",
+        "python": 'if [[ "$1 $2 $3" == "-m pip wheel" ]]; then touch "${!#}/libpyelite-test.whl"; fi',
+        "uv": 'if [[ "$*" == *".whl"* ]]; then touch "$CONDA_PREFIX/installed"; exit 1; fi',
         "sudo": 'touch "$CONDA_PREFIX/privileged"; exit 1',
     }.items():
         executable = bin_dir / name
         executable.write_text(f"#!/bin/bash\n{command}\n")
         executable.chmod(0o755)
     result = subprocess.run(
-        ["bash", "setup_env.sh", "--update-elite"],
+        ["bash", "setup_env.sh", "--install", "--elite"],
         cwd=tmp_path,
-        env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "CONDA_PREFIX": str(tmp_path)},
+        env={
+            "HOME": str(tmp_path),
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "CONDA_PREFIX": str(tmp_path),
+            "CONDA_DEFAULT_ENV": "test-elite",
+        },
         text=True,
         capture_output=True,
     )
