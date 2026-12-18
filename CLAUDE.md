@@ -194,7 +194,7 @@ note the `.part` staging on the curl: handing a _complete_ file to `curl -C -`
 asks for a range starting at EOF, the server answers 416, and
 `--retry-all-errors` then retries that five times before giving up.
 
-To work on the C SDK itself, clone `XenseRobotics-AI/XenseVR-PC-Service`
+To work on the C SDK itself, clone `XenseRobotics-AI/xensevr-pc-service`
 separately.
 
 ## Repo weight: attribute it to a ref, not to a path
