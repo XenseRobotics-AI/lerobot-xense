@@ -825,7 +825,7 @@ install_xense() {
     echo " xensesdk (PyPI) + XGripper"
     echo "══════════════════════════════════════════"
 
-    local XENSESDK_VERSION="2.3.2"
+    local XENSESDK_VERSION="2.3.3"
     local GRIPPER_DIR="$PROJECT_ROOT/third_party/XGripper"
 
     # Check for pyproject.toml, not just the directory: a registered-but-not-
@@ -898,11 +898,13 @@ install_xense() {
     fi
 
     if python - <<'PY'
-from xensesdk.flash.linux_backend import LinuxFlashBackend
-raise SystemExit(0 if LinuxFlashBackend().available else 1)
+# xensesdk 2.3 dropped flash.linux_backend for a per-vendor factory. Probe the
+# current GSPS ISP vendor (2607) and the legacy RTK one (3938).
+from xensesdk.flash import create_flash_client
+raise SystemExit(0 if all(create_flash_client(v).available for v in ("2607", "3938")) else 1)
 PY
     then
-        echo "[xense] xensesdk flash backend (libxense_c) is available."
+        echo "[xense] xensesdk flash backends (ISP 2607, legacy 3938) are available."
     else
         echo "[xense] ERROR: xensesdk flash backend verification failed."
         return 1
@@ -1303,7 +1305,7 @@ USAGE
     if is_sel pico4;     then _VERIFY_LINES+=$'\n''xensevr_pc_service_sdk|import importlib.metadata as M, xensevr_pc_service_sdk; print("v"+M.version("xensevr_pc_service_sdk"), "->", xensevr_pc_service_sdk.__file__)'; fi
     if is_sel xense;     then _VERIFY_LINES+=$'\n''xensesdk|import importlib.metadata as M, xensesdk; print("v"+M.version("xensesdk"), "->", xensesdk.__file__)'; fi
     if is_sel xense;     then _VERIFY_LINES+=$'\n''xgripper|import importlib.metadata as M, xgripper; print("v"+M.version("xgripper"), "->", xgripper.__file__)'; fi
-    if is_sel xense;     then _VERIFY_LINES+=$'\n''xensesdk flash|from xensesdk.flash.linux_backend import LinuxFlashBackend; print("available" if LinuxFlashBackend().available else "NOT available")'; fi
+    if is_sel xense;     then _VERIFY_LINES+=$'\n''xensesdk flash|from xensesdk.flash import create_flash_client; ok = all(create_flash_client(v).available for v in ("2607", "3938")); print("available" if ok else "NOT available"); raise SystemExit(0 if ok else 1)'; fi
     if is_sel taccap;    then _VERIFY_LINES+=$'\n''taccap-gripper|import importlib.metadata as M, xense.taccap; print("v"+M.version("taccap-gripper"), "->", xense.taccap.__file__)'; fi
     if is_sel elite;     then _VERIFY_LINES+=$'\n''libpyelite|import libpyelite; print(libpyelite.__version__, libpyelite.IK_BACKEND)'; fi
     if is_sel dynamixel; then _VERIFY_LINES+=$'\n''dynamixel_sdk|import importlib.metadata as M, dynamixel_sdk; print("v"+M.version("dynamixel_sdk"), "->", dynamixel_sdk.__file__)'; fi
