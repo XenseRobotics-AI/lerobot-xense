@@ -151,6 +151,8 @@ robot:
   # XGripper is retired; Elite collision checking supports TacCap followers only.
   # Keep collision checking disabled: no matching XGripper geometry/calibration is provided.
   native_collision_profile: null
+  # Add virtual test plates above both starting TCPs; requires an enabled collision profile.
+  native_collision_hardware_test_mode: false
   # Joint-current contact stop (any link). Off until its thresholds are tuned on
   # the bench; see third_party/libpyelite/examples/contact_monitor.json.
   native_contact_monitor: null

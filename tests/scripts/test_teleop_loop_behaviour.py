@@ -21,6 +21,8 @@ A failure here after a refactor means robot behaviour changed. That is the
 signal: decide deliberately, do not just update the expectation.
 """
 
+from unittest.mock import Mock
+
 import pytest
 
 from lerobot.scripts import lerobot_teleoperate as teleop_mod
@@ -33,6 +35,18 @@ from tests.scripts.conftest_teleop_doubles import (
 )
 
 ITERS = 4
+
+
+def test_paired_elite_disconnects_before_display_and_vr(monkeypatch):
+    events = []
+    robot = Mock(is_connected=True)
+    robot.name = "bi_elite_cs66_rt"
+    robot.disconnect.side_effect = lambda: events.append("robot")
+    teleop = Mock(is_connected=True)
+    teleop.disconnect.side_effect = lambda: events.append("vr")
+    monkeypatch.setattr(teleop_mod.rr, "rerun_shutdown", lambda: events.append("display"))
+    teleop_mod._cleanup(robot, teleop, display_data=True)
+    assert events == ["robot", "display", "vr"]
 
 
 class Case:

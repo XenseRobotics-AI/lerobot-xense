@@ -59,14 +59,15 @@ cd lerobot-xense
 
 This repository uses `third_party/` git submodules to manage hardware SDK dependencies:
 
-| Submodule                    | Installed package                               |
-| ---------------------------- | ----------------------------------------------- |
-| `third_party/ARX5_SDK`       | `pyarx`                                         |
-| `third_party/libpyflexiv`    | `flexiv_rt`                                     |
-| `third_party/libpyrebot`     | `rebot_rt`                                      |
-| `third_party/XGripper`       | `xgripper`                                      |
-| `third_party/libpyelite`     | `libpyelite` (Elite CS SDK + native Pink IK)    |
-| `third_party/taccap-gripper` | `xense.taccap` (TacCap UMI tactile gripper SDK) |
+| Submodule                     | Installed package                               |
+| ----------------------------- | ----------------------------------------------- |
+| `third_party/ARX5_SDK`        | `pyarx`                                         |
+| `third_party/libpyflexiv`     | `flexiv_rt`                                     |
+| `third_party/libpyrebot`      | `rebot_rt`                                      |
+| `third_party/XGripper`        | `xgripper`                                      |
+| `third_party/libpyelite`      | `libpyelite` (Elite CS SDK + native Pink IK)    |
+| `third_party/xense-roboguard` | `xense-roboguard` (station collision checks)    |
+| `third_party/taccap-gripper`  | `xense.taccap` (TacCap UMI tactile gripper SDK) |
 
 The [`libpyrebot`](https://github.com/xensedyl/libpyrebot) submodule provides C++ 100 Hz Cartesian control and IK for reBot B601 DM and RS arms. Build its pybind11 extension for the active Python environment before using the `rebot_b601_rt` or `bi_rebot_b601_rt` robot types (see the build steps below and its [README](third_party/libpyrebot/README.md)). It supports DM serial bridges and SocketCAN, and RS over SocketCAN. Complete DM and RS model assets are bundled. Platform **09** uses the identified `DM_TacCap00` v1 assembly: its `dm-taccap00-09.yaml` recipes explicitly set each arm's `urdf_path` and `end_frame: taccap_eef_link`. Other platforms must select the URDF/TCP matching their actual arm, mount and payload; DM does not imply TacCap00. The gripper uses its separate driver. These recipes enable model gravity plus matching `_offset.yaml` holding biases via `gravity_use_joint_offsets: true`. Legacy configurations without `urdf_path` retain the family/gripper fallback (`DM_TacCap00` for DM TacCap, `RS_TacCap05` for RS TacCap, otherwise the original DM/RS model).
 
@@ -204,7 +205,7 @@ regression coverage; validate them on your rig before a collection run.
 > `xensesdk` is **not** a submodule — it is installed from PyPI (`xensesdk==2.1.2`,
 > the published cp312 manylinux wheel, which bundles the patched `libxense_c.so`
 > flash reader). `libpyelite` vendors the Elite CS C++ SDK as its own submodule
-> (`third_party/libpyelite/vendor/elite_cs_sdk`), so no network fetch of the C++ source.
+> (`third_party/libpyelite/vendor/elite_cs_sdk`). Git fetches missing commits during submodule updates.
 
 > **`xensevr_pc_service_sdk` (Pico4 teleop/tracker) has no submodule either.** Its
 > pybind11 sources live in-repo under
@@ -243,10 +244,42 @@ This step will:
   [v0.2.1 release](https://github.com/XenseRobotics-AI/XenseVR-PC-Service/releases/tag/v0.2.1)
   into `/opt/apps/roboticsservice`; override with `XENSEVR_DEB_URL`, or point
   `XENSEVR_DEB` at a local file for offline installs) — only with `--pico4` / `--bi_pico4` or a full install
-- Build and install the SDK packages supported by `setup_env.sh`: `pyarx`, `rebot_rt`, `flexiv_rt`, `xensevr_pc_service_sdk` (built against the `.deb`'s client SDK), `xgripper`, `libpyelite` (Elite CS SDK + native Pink IK, built from its submodule), and `xense.taccap` (TacCap UMI gripper)
+- Build and install the SDK packages supported by `setup_env.sh`: `pyarx`, `rebot_rt`, `flexiv_rt`, `xensevr_pc_service_sdk` (built against the `.deb`'s client SDK), `xgripper`, `libpyelite` (Elite CS SDK + native Pink IK, built from its submodule), `xense-roboguard` (station collision checks), and `xense.taccap` (TacCap UMI gripper)
 - Configure SpaceMouse udev rules and HID permissions automatically
 
-> You will be prompted for `sudo` password during installation (for ARX5 real-time capability and udev rules).
+> Installation may prompt for `sudo` when configuring real-time scheduling or udev rules.
+
+#### Elite CS66 and RoboGuard installation
+
+Stop teleoperation and recording before installing. Use the same command for
+initial setup and after changing the main checkout.
+
+```bash
+conda activate lerobot-xense
+bash ./setup_env.sh --install --elite
+python scripts/verify_elite_install.py --require-rt
+```
+
+The standard installer updates the Conda environment, LeRobot and Xense
+dependencies. Selecting `--elite` also syncs `third_party/libpyelite` and
+`third_party/xense-roboguard` recursively to the pinned commits, then builds
+and reinstalls both wheels with Pinocchio 4.1.0. To include TacCap and Pico4,
+run `bash ./setup_env.sh --install --elite --taccap --pico4`.
+
+The installer checks both native build revisions, the Python sources and the
+controller script. It installs `libcap2-bin` if needed and requests
+`CAP_SYS_NICE` on the environment's Python interpreter for FIFO scheduling.
+The permission applies to every program launched with that interpreter. A
+shared Python binary or one with other capabilities is left unchanged.
+
+The offline probe runs a temporary thread without connecting to a robot.
+The default result on Linux is `policy=1, priority=40` for `SCHED_FIFO`.
+If permission is denied, the installer warns and the sender retains inherited
+scheduling. The standalone check with `--require-rt` exits with an error in
+that case. Set `robot.sender_rt_priority` in the recipe to 1 through 99, or
+0 to inherit scheduling. The probe checks the default priority.
+To inspect live senders, look for `elite-send`, `elite-send-l` or
+`elite-send-r` in `ps -T -p PID -o tid,cls,rtprio,comm`.
 
 For **reBot B601 DM/RS**, an existing LeRobot environment can install or rebuild
 just `rebot_rt` with the following command from the repository root:
@@ -310,7 +343,7 @@ bash ./setup_env.sh --install --help
 | ------------------------- | ---------------------------------------------- | ----------------------------------------- |
 | `--rebot`, `--bi_rebot`   | `rebot_rt` (isolated Pinocchio dependencies)   | `rebot_b601_rt`, `bi_rebot_b601_rt`       |
 | `--flexiv`, `--bi_flexiv` | `flexiv_rt` (+ `xense`)                        | `flexiv_rizon4_rt`, `bi_flexiv_rizon4_rt` |
-| `--elite`, `--bi_elite`   | `libpyelite` (+ `xense`)                       | `elite_cs66_rt`, `bi_elite_cs66_rt`       |
+| `--elite`, `--bi_elite`   | `libpyelite`, `xense-roboguard` (+ `xense`)    | `elite_cs66_rt`, `bi_elite_cs66_rt`       |
 | `--taccap`, `--bi_taccap` | `xense.taccap` (+ `xense`)                     | `taccap_follower` gripper (on any arm)    |
 | `--xense`                 | `xensesdk` + `xgripper` (XGripper)             | `serial` gripper + tactile sensors        |
 | `--arx5`, `--bi_arx5`     | `pyarx`                                        | `arx5_follower`, `bi_arx5`                |
@@ -341,9 +374,15 @@ python -c 'import flexiv_rt; print("flexiv_rt OK ->", flexiv_rt.__file__)'
 python -c 'import xensevr_pc_service_sdk; print("xensevr_pc_service_sdk OK ->", xensevr_pc_service_sdk.__file__)'
 python -c 'import xensesdk; print("xensesdk OK ->", xensesdk.__file__)'
 python -c 'import xgripper; print("xgripper OK ->", xgripper.__file__)'
-python -c 'import libpyelite; print("libpyelite OK ->", libpyelite.__file__, libpyelite.IK_BACKEND)'
+python -c 'import libpyelite; from libpyelite._native import PairedServo; from xense_roboguard import StepStatus; print(libpyelite.IK_BACKEND, StepStatus.SAFE)'
 python -c 'import xense.taccap; print("xense.taccap OK ->", xense.taccap.__file__)'
 ```
+
+With a collision profile enabled, the dual Elite adapter checks each planned joint
+step with RoboGuard. It sends the returned joints for `SAFE`, or holds at the
+returned stop position for `INTERCEPTED_HOLD`. Any other status holds both
+arms at their last sent joints and emits a warning. Reset prechecks the joint
+path before streaming. Startup and disconnect use the Elite controller's MoveJ.
 
 **Step 5:** 📌 **Note on FFmpeg / video:** v5.1 no longer pins `ffmpeg`
 through conda (the robostack ICU pin conflicted with newer ffmpeg

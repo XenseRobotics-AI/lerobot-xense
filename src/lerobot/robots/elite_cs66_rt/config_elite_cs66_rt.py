@@ -81,6 +81,7 @@ class EliteCS66RTConfig(RobotConfig):
     servoj_time: float = 0.004
     servoj_lookahead_time: float = 0.1
     servoj_gain: int = 300
+    sender_rt_priority: int = 40  # Native sender SCHED_FIFO priority. 0 inherits the launching thread's policy.
     command_timeout_ms: int = 200
     # Native streaming always runs; this flag selects async vs blocking reset.
     use_background_servo_loop: bool = True
@@ -256,6 +257,8 @@ class EliteCS66RTConfig(RobotConfig):
                 raise ValueError(f"{name} must be a finite row-major 4x4 transform")
         super().__post_init__()
 
+        if type(self.sender_rt_priority) is not int or not 0 <= self.sender_rt_priority <= 99:
+            raise ValueError("sender_rt_priority must be 0 (inherit) or an integer from 1 to 99 (SCHED_FIFO)")
         if not 0.004 <= self.servoj_time <= 0.01:
             raise ValueError(
                 f"servoj_time must be in [0.004, 0.01] s, got {self.servoj_time}: the native planner "

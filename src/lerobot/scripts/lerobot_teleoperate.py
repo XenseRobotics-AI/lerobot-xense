@@ -214,6 +214,11 @@ def _safe_disconnect(obj, name: str) -> None:
 
 
 def _cleanup(robot, teleop, display_data: bool) -> None:
+    # The paired Elite planner needs Python to keep scheduling it. Stop it
+    # before display or VR teardown can block its next deadline.
+    if getattr(robot, "name", None) == "bi_elite_cs66_rt":
+        _safe_disconnect(robot, type(robot).__name__)
+        robot = None
     if display_data:
         try:
             rr.rerun_shutdown()

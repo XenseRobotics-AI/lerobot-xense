@@ -4,6 +4,7 @@ Most tests need no libpyelite and cover the review fixes for PR #30 on every
 host. Native configuration mapping tests require the optional SDK.
 """
 
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,6 +23,7 @@ from lerobot.robots.elite_cs66_rt.elite_cs66_rt import (
     EliteCS66RT,
     _configure_native_driver,
     _derive_controller_tool,
+    _import_elite_sdk,
     _pose6_to_matrix,
 )
 from lerobot.utils.rotation import Rotation
@@ -252,6 +254,29 @@ def test_write_failure_tolerance_reaches_the_native_sender():
     assert native.max_consecutive_write_failures == 250
 
 
+@pytest.mark.parametrize("cls", [EliteCS66RTConfig, BiEliteCS66RTConfig])
+def test_sender_priority_config(cls):
+    assert cls().sender_rt_priority == 40
+    for value in (-1, 100, True, 40.5):
+        with pytest.raises(ValueError, match="sender_rt_priority"):
+            cls(sender_rt_priority=value)
+
+
+@pytest.mark.parametrize("cls", [EliteCS66RTConfig, BiEliteCS66RTConfig])
+@pytest.mark.parametrize("priority", [0, 1, 55, 99])
+def test_sender_priority_reaches_native_driver(cls, priority):
+    native = _native_cfg()
+    _configure_native_driver(native, cls(sender_rt_priority=priority), None)
+    assert native.sender_rt_priority == priority
+
+
+def test_incompatible_wheel_is_rejected_before_connect(monkeypatch):
+    sdk = SimpleNamespace(EliteDriverConfig=object, __file__="old-wheel/__init__.py")
+    monkeypatch.setitem(sys.modules, "libpyelite", sdk)
+    with pytest.raises(RuntimeError, match="old-wheel.*sender_rt_priority.*--install --elite"):
+        _import_elite_sdk()
+
+
 def test_recipe_speed_cap_only_tightens_the_planner():
     native = _native_cfg()
     _configure_native_driver(native, EliteCS66RTConfig(max_lin_speed=0.25, max_ang_speed=2.0), None)
@@ -290,6 +315,8 @@ def test_bimanual_recipes_decode_with_native_safety(path):
     values = yaml.safe_load(path.read_text())["robot"]
     values.pop("type")
     config = draccus.decode(BiEliteCS66RTConfig, values)
+    assert values["native_collision_hardware_test_mode"] is False
+    assert config.native_collision_hardware_test_mode is False
     assert (config.max_lin_speed, config.max_ang_speed) == (0.25, 1.0)
     assert config.native_cartesian_motion_limits
     assert config.native_joint_motion_limits
@@ -366,3 +393,8 @@ def test_a_libpyelite_without_the_tolerance_field_says_to_rebuild():
     native.ik, native.planner = SimpleNamespace(), SimpleNamespace()
     with pytest.raises(RuntimeError, match="rebuild it"):
         _configure_native_driver(native, EliteCS66RTConfig(), None)
+
+
+def test_hardware_test_mode_requires_collision_checking():
+    with pytest.raises(ValueError, match="requires an enabled native_collision_profile"):
+        BiEliteCS66RTConfig(native_collision_hardware_test_mode=True)

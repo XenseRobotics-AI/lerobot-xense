@@ -1,6 +1,6 @@
 # Record recipe — bimanual Elite CS66 RT (diagonal mount, bench 08) + Bi-Pico4.
 # SMOKE TEST.
-#   lerobot-record --config_path=recipes/record/bi_elite_cs66_rt/test.yaml
+#   lerobot-record --config_path=recipes/record/bi_elite_cs66_rt/test-xgripper.yaml
 #
 # Self-contained: this file carries both the bench hardware and the run's tuning.
 # Anything not listed uses the dataclass default. The robot:/teleop: blocks mirror
@@ -147,6 +147,8 @@ robot:
   # XGripper is retired; Elite collision checking supports TacCap followers only.
   # Keep collision checking disabled: no matching XGripper geometry/calibration is provided.
   native_collision_profile: null
+  # Add virtual test plates above both starting TCPs; requires an enabled collision profile.
+  native_collision_hardware_test_mode: false
   # Joint-current contact stop (any link). Off until its thresholds are tuned on
   # the bench; see third_party/libpyelite/examples/contact_monitor.json.
   native_contact_monitor: null

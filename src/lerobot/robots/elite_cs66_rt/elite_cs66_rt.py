@@ -53,12 +53,18 @@ JOINT_EFFORT_KEYS = tuple(f"joint_{i}.effort" for i in range(1, 7))
 
 def _import_elite_sdk():
     try:
-        return importlib.import_module("libpyelite")
+        sdk = importlib.import_module("libpyelite")
     except ImportError as exc:
         raise ImportError(
             "libpyelite is not installed in this environment. Build/install its wheel "
             "inside the active LeRobot environment before connecting an Elite CS66 robot."
         ) from exc
+    if not hasattr(sdk.EliteDriverConfig, "sender_rt_priority"):
+        raise RuntimeError(
+            f"Installed libpyelite at {sdk.__file__} lacks sender_rt_priority. "
+            "Run ./setup_env.sh --install --elite in the active environment."
+        )
+    return sdk
 
 
 def _pose6_to_matrix(pose: np.ndarray) -> np.ndarray:

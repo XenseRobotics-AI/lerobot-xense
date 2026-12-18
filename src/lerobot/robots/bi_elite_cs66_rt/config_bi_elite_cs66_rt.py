@@ -102,6 +102,7 @@ class BiEliteCS66RTConfig(RobotConfig):
     servoj_time: float = 0.004
     servoj_lookahead_time: float = 0.1
     servoj_gain: int = 300
+    sender_rt_priority: int = 40  # Applied independently to each native sender. 0 inherits scheduling.
     # Preserve the station's reverse-socket receive timeout.
     command_timeout_ms: int = 500
     # Native streaming always runs; this flag selects async vs blocking reset.
@@ -109,7 +110,7 @@ class BiEliteCS66RTConfig(RobotConfig):
     # Host-side stale threshold; validated as command_stale_timeout_s*1000 >=
     # command_timeout_ms so the host keeps feeding (idle) before the controller times out.
     command_stale_timeout_s: float = 0.5
-    # Deprecated compatibility field; no Python FIFO threads are created.
+    # Deprecated Python compatibility field. Use sender_rt_priority for native senders.
     servo_fifo_scheduling: bool = False
     # Joint-reference duration; completion additionally requires fresh measured
     # joint angle and speed within tolerance throughout the stable dwell.
@@ -185,9 +186,11 @@ class BiEliteCS66RTConfig(RobotConfig):
     native_contact_monitor: dict | None = None
     # Collision avoidance (table, stand, self, other arm): null, "auto" (the
     # assembly's collision.json) or a path. Needs native_assembly; the robot then
-    # runs both arms through the same StationGuard as libpyelite.sim.
+    # filters paired servo steps through RoboGuard and preflights joint resets.
     # Hardware collision checking supports TacCap followers only, not retired XGrippers.
     native_collision_profile: str | None = None
+    # Add RoboGuard's two virtual test plates above the initial TCPs for this session.
+    native_collision_hardware_test_mode: bool = False
     # Actual sensor opening -> URDF driver coordinate calibration, per side.
     # {left: {left_tool_taccap_right_finger_joint: [[opening, rad], ...]}, right: {...}}
     # Must be measured; URDF limits do not establish motor/finger gearing.
@@ -335,6 +338,10 @@ class BiEliteCS66RTConfig(RobotConfig):
             raise ValueError("native_model_path and native_assembly are mutually exclusive")
         if self.native_collision_profile is not None and self.native_assembly is None:
             raise ValueError("native_collision_profile needs native_assembly (the station the profile models)")
+        if type(self.native_collision_hardware_test_mode) is not bool:
+            raise ValueError("native_collision_hardware_test_mode must be a boolean")
+        if self.native_collision_hardware_test_mode and self.native_collision_profile is None:
+            raise ValueError("native_collision_hardware_test_mode requires an enabled native_collision_profile")
         tolerance = self.native_collision_gripper_opening_tolerance
         if not math.isfinite(tolerance) or tolerance < 0:
             raise ValueError("native_collision_gripper_opening_tolerance must be finite and nonnegative")
@@ -358,6 +365,8 @@ class BiEliteCS66RTConfig(RobotConfig):
             tool = getattr(self, name)
             if tool is not None and (len(tool) != 16 or not all(math.isfinite(v) for v in tool)):
                 raise ValueError(f"{name} must be a finite row-major 4x4 transform")
+        if type(self.sender_rt_priority) is not int or not 0 <= self.sender_rt_priority <= 99:
+            raise ValueError("sender_rt_priority must be 0 (inherit) or an integer from 1 to 99 (SCHED_FIFO)")
         if not 0.004 <= self.servoj_time <= 0.01:
             raise ValueError(
                 f"servoj_time must be in [0.004, 0.01] s, got {self.servoj_time}: the native planner "
