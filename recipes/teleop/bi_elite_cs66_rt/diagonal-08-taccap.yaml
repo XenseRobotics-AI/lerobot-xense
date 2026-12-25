@@ -193,7 +193,9 @@ robot:
 teleop:
   type: bi_pico4
   pos_sensitivity: 1.0
-  ori_sensitivity: 1.0
+  ori_sensitivity: 0.3
+  max_pos_velocity: 0.0
+  max_rot_velocity: 0.0
 
 # ── Teleoperate loop (top level) ──
 fps: 30

@@ -187,7 +187,9 @@ robot:
 teleop:
   type: bi_pico4
   pos_sensitivity: 1.0
-  ori_sensitivity: 1.0
+  ori_sensitivity: 0.5
+  max_pos_velocity: 0.0
+  max_rot_velocity: 0.0
 
 dataset:
   # TEMP: the right-gripper-fixed copy (HF @29ef4076 with right_gripper.pos = 1.0),

@@ -642,7 +642,7 @@ class TestExistingRobotRecordEntrypoint(unittest.TestCase):
                 for key, value in expected_pose.items():
                     np.testing.assert_allclose(teleop.connect.call_args.kwargs[key], value)
                 if robot_type == "bi_elite_cs66_rt":
-                    self.assertEqual(cfg.teleop.ori_sensitivity, 0.5)
+                    self.assertEqual(cfg.teleop.ori_sensitivity, 1.0)
 
     def test_normal_recording_keeps_existing_connection_phases_and_cleanup(self):
         self.check_existing_robots()

@@ -187,7 +187,9 @@ robot:
 teleop:
   type: bi_pico4
   pos_sensitivity: 1.0
-  ori_sensitivity: 1.0
+  ori_sensitivity: 0.5
+  max_pos_velocity: 0.0
+  max_rot_velocity: 0.0
 
 dataset:
   repo_id: Xense/bi_elite_cs66_rt_open_egg_carton_1103

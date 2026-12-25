@@ -1125,30 +1125,6 @@ def teleoperate(cfg: TeleoperateConfig):
         elif cfg.robot.type == "bi_elite_cs66_rt" and cfg.teleop.type == "bi_pico4":
             logger.info("Detected BiEliteCS66RT + BiPico4")
             robot = make_robot_from_config(cfg.robot)
-            # Elite CS66 wrists have tighter joint-velocity limits than Flexiv;
-            # default the VR rotation sensitivity down so controller jitter / fast
-            # hand rotation can't drive a wrist-singularity over-speed trip. Lowered
-            # 0.5 -> 0.3 on 2026-07-03: at 0.5 a fast wrist flick still spiked joint
-            # velocity past the controller's 30 rad/s limit and dropped external
-            # control ("writeServoj failed 251 ticks"). 0.3 = the arm rotates 30% of
-            # the hand rotation, keeping the mapped joint velocity well under the trip.
-            # An explicit --teleop.ori_sensitivity wins (only the 1.0 default is replaced).
-            if cfg.teleop.ori_sensitivity == 1.0:
-                cfg.teleop.ori_sensitivity = 0.3
-                logger.info(
-                    "BiElite: defaulting teleop ori_sensitivity to 0.3 (pass --teleop.ori_sensitivity to override)"
-                )
-            # The Pico4 leader's rotation rate limit defaults to the Flexiv-era 6.28 rad/s
-            # (360 deg/s) — a value the 1 kHz Flexiv follower smooths away, but the 250 Hz
-            # Elite cannot near a wrist singularity (a ~270 deg/s flick dropped external
-            # control). Default it to 1.0 rad/s (~57 deg/s) for Elite; an explicit
-            # --teleop.max_rot_velocity wins (only the untouched 6.28 default is replaced).
-            if cfg.teleop.max_rot_velocity == 6.28:
-                cfg.teleop.max_rot_velocity = 1.0
-                logger.info(
-                    "BiElite: defaulting teleop max_rot_velocity to 1.0 rad/s "
-                    "(pass --teleop.max_rot_velocity to override)"
-                )
             from lerobot.robots.bi_elite_cs66_rt.pico4 import make_elite_pico4_teleoperator
 
             teleop = make_elite_pico4_teleoperator(cfg.teleop, robot)
