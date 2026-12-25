@@ -1,0 +1,121 @@
+# Teleop recipe — bimanual Elite CS66 RT (upright mount, left DH AG-95, right bare flange) + Bi-Pico4.
+#   export ELITE_SSH_PASSWORD=<controller_root_ssh_password>
+#   lerobot-teleoperate --config_path=recipes/teleop/bi_elite_cs66_rt/upright-dh-ag95.yaml --dryrun=true
+#   lerobot-teleoperate --config_path=recipes/teleop/bi_elite_cs66_rt/upright-dh-ag95.yaml
+#
+# Notes before first live run:
+#   - Both pendants must be configured for upright (0°, 0°) mounting and REMOTE mode.
+#   - Verify the active pendant TCP on both arms (especially right arm 192.168.111.102:
+#     reset to flange [0, 0, 0] if no end-effector is mounted, and configure the AG-95
+#     TCP on left arm 192.168.111.101 if desired).
+#   - Verify world-frame X(+forward) / Y(+left) / Z(+up) direction in --dryrun=true;
+#     if either base is rotated horizontally relative to forward, adjust *_mount_world_yaw_deg.
+#   - Run `python examples/elite_dh_ag95.py --robot-ip 192.168.111.101 --action status`
+#     first to verify the left AG-95 tool RS485 link independently of arm motion.
+
+robot:
+  type: bi_elite_cs66_rt
+
+  # ── Assembly / collision ────────────────────────────────────────────────────
+  # Upright bench: disable the diagonal-07/08 tilted station assemblies and
+  # TacCap-only RoboGuard collision profile.
+  native_assembly: null
+  native_collision_profile: null
+  native_collision_hardware_test_mode: false
+
+  # ── Tool TCP transforms ─────────────────────────────────────────────────────
+  # null derives each arm's tool0 <- TCP offset from the controller's active
+  # pendant TCP at connect (FK_flange(q)^-1 @ actual_TCP_pose).
+  left_tool_transform: null
+  right_tool_transform: null
+
+  # ── Bench hardware (upright) ────────────────────────────────────────────────
+  left_robot_ip: "192.168.111.101"
+  right_robot_ip: "192.168.111.102"
+  left_local_ip: "" # "" lets the OS route; set to pin the host NIC for RTSI
+  right_local_ip: ""
+  # Joint angles in RADIANS (J1..J6), measured at the upright start pose.
+  left_start_position_rad: [0.0265, -1.2675, -2.032, -0.7999, 1.7006, 2.862]
+  right_start_position_rad: [3.2981, -1.9546, 1.9503, -1.8439, -1.6736, 0.1454]
+  left_home_position_rad: [0.0265, -1.2675, -2.032, -0.7999, 1.7006, 2.862]
+  right_home_position_rad: [3.2981, -1.9546, 1.9503, -1.8439, -1.6736, 0.1454]
+
+  # ── Mounting (upright, no 45° tilt) ─────────────────────────────────────────
+  # R_world<-base = Rz(world_yaw)·Rz(zrot)·Rx(tilt) -> shared world frame
+  # (X = forward away from operator, Y = left, Z = up).
+  # Adjust *_mount_world_yaw_deg if either arm's base +X is not pointing forward.
+  left_mount_tilt_deg: 0.0
+  left_mount_zrot_deg: 0.0
+  left_mount_world_yaw_deg: 0.0
+  right_mount_tilt_deg: 0.0
+  right_mount_zrot_deg: 0.0
+  right_mount_world_yaw_deg: 0.0
+  left_world_rotation: []
+  right_world_rotation: []
+
+  # ── Cameras ─────────────────────────────────────────────────────────────────
+  # AG-95 has no USB camera hub. Add external head/wrist cameras explicitly if needed.
+  cameras: {}
+
+  # ── Control ─────────────────────────────────────────────────────────────────
+  control_mode: cartesian_servo # cartesian_servo | joint_servo
+  servoj_gain: 700              # 控制器位置跟踪增益 [100, 2000]：高=更跟手更硬、易触发保护；低=更柔顺、滞后大
+  servoj_lookahead_time: 0.05   # 控制器前瞻平滑时间 [0.03, 0.2] s：低=响应更快、易抖；高=更平滑、滞后大
+  # Keep each controller's own pendant payload setting (left has AG-95, right is bare).
+  payload_mass: null
+
+  # ── Gripper (left: DH AG-95 via tool RS485, right: none) ────────────────────
+  gripper:
+    type: dh-ag95
+    slave_id: 1
+    baudrate: 115200
+    gripper_force: 80
+    init_open: true
+    init_timeout: 10.0
+    worker_frequency: 50.0
+    position_poll_frequency: 0.0 # acknowledged command cache, NOT measured opening
+    binary_gripper_actions: true
+    gripper_open_threshold: 0.5
+    auto_discover_cameras: false
+    enable_tactile: false
+    # side: null               # stamped per arm, bound to that controller's RS485
+  tool_rs485:
+    tcp_port: 54321            # Elite SDK default, on each robot IP
+    ssh_password_env: ELITE_SSH_PASSWORD
+    transaction_timeout_s: 1.0 # Elite DH.Gripper plugin's serial transaction timeout
+  left_use_gripper: true
+  right_use_gripper: false
+
+  # ── Native motion planning & safety (libpyelite) ────────────────────────────
+  max_lin_speed: 1.0                     # 末端线速度上限 (m/s)：高=平移更快；低=限速更早、易拖尾
+  max_ang_speed: 3.0                     # 末端角速度上限 (rad/s)：高=转腕更快；低=旋转易拖尾
+  native_cartesian_motion_limits: true   # 笛卡尔平滑开关：true=加减速平滑；false=延迟更低但启停冲击大
+  native_max_linear_acceleration: 8.0    # 末端线加速度上限 (m/s²)：高=启停更干脆；低=启停发黏、滞后大
+  native_max_angular_acceleration: 20.0  # 末端角加速度上限 (rad/s²)：高=旋转启停快；低=转腕迟钝
+  native_max_linear_jerk: 1000.0         # 末端线加加速度上限 (m/s³)：高=响应快但刹停偏硬；低=刹停更柔但略慢
+  native_max_angular_jerk: 2500.0        # 末端角加加速度上限 (rad/s³)：高=转腕刹停偏硬；低=转腕更柔但略慢
+  native_cartesian_tracking_gain: 30.0   # 笛卡尔误差纠偏增益 (1/s)：高=跟随更紧、过冲风险增；低=更柔、拖尾大
+  native_joint_motion_limits: true       # 关节轨迹限幅开关（构型保护开启时必须为 true）
+  native_joint_tracking_gain: 30.0       # 关节误差纠偏增益 (1/s)：高=关节跟随更紧；低=更柔、动态滞后大
+  native_preserve_configuration: true    # 锁定初始肩/肘/腕构型分支，防止过奇异点翻肘
+  native_configuration_margin: 0.05235987755982989  # 奇异面安全余量 (rad)：高=更保守、可达空间略小；低=更贴近奇异边界
+  native_configuration_joint_span: 3.140592653589793  # 单轴相对初始角半幅上限 (rad)
+  native_boundary_orientation_tolerance: 0.01         # 边界处允许的姿态误差上限 (rad)
+  native_max_joint_velocity: [2.6, 2.6, 3.1, 3.1, 3.1, 3.1]             # 各轴速度上限 (rad/s)
+  native_max_joint_acceleration: [40.0, 40.0, 40.0, 40.0, 40.0, 40.0]   # 各轴加速度上限 (rad/s²)
+  native_max_joint_jerk: [5000.0, 5000.0, 5000.0, 5000.0, 5000.0, 5000.0]  # 各轴加加速度上限 (rad/s³)
+  native_max_target_translation_jump: 0.5  # 单步目标平移跳变拒收阈值 (m，0=关闭)
+  native_max_target_rotation_jump: 1.5     # 单步目标旋转跳变拒收阈值 (rad，0=关闭)
+  native_max_target_joint_jump: 0.3        # 单步关节目标跳变拒收阈值 (rad，仅 joint 模式)
+  native_contact_monitor: null
+
+teleop:
+  type: bi_pico4
+  pos_sensitivity: 1.0    # 平移灵敏度倍率：高=同等手移对应臂动更大；低=更精细、行程变小
+  ori_sensitivity: 1.0    # 旋转灵敏度倍率：高=旋转更接近 1:1；低=旋转更稳、需更大手腕转角
+  max_pos_velocity: 0.0   # 手柄侧线速度限幅 (m/s，0=关闭，交由 max_lin_speed 统一限速)
+  max_rot_velocity: 0.0   # 手柄侧角速度限幅 (rad/s，0=关闭，交由 max_ang_speed 统一限速)
+
+# ── Teleoperate loop (top level) ──
+fps: 60                   # 外环下发频率 (Hz)：高=采样间隔更短、跟手更细；低=间隔长、滞后大
+display_data: false

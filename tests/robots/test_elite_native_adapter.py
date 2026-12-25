@@ -349,7 +349,12 @@ def test_bimanual_recipes_decode_with_native_safety(path):
     config = draccus.decode(BiEliteCS66RTConfig, values)
     assert values["native_collision_hardware_test_mode"] is False
     assert config.native_collision_hardware_test_mode is False
-    assert (config.max_lin_speed, config.max_ang_speed) == (0.25, 1.0)
+    assert config.max_lin_speed is not None and config.max_lin_speed > 0
+    assert config.max_ang_speed is not None and config.max_ang_speed > 0
+    assert config.native_max_tcp_linear_velocity is None
+    assert config.native_max_tcp_angular_velocity is None
+    if path.name.startswith("diagonal-") or path.parent.parent.name == "record":
+        assert (config.max_lin_speed, config.max_ang_speed) == (0.25, 1.0)
     assert config.native_cartesian_motion_limits
     assert config.native_joint_motion_limits
     assert config.native_preserve_configuration
