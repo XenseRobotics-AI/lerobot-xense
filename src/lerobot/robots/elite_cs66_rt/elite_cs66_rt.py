@@ -503,6 +503,13 @@ class EliteCS66RT(Robot):
             if remaining > 0:
                 time.sleep(remaining)
 
+            if self.config.payload_mass is not None:
+                ok = self._driver.setPayload(self.config.payload_mass, list(self.config.payload_cog))
+                self.logger.info(
+                    f"setPayload(mass={self.config.payload_mass} kg, "
+                    f"cog={self.config.payload_cog}) -> {'ok' if ok else 'FAILED'}"
+                )
+
             # Gripper before cameras, which is the order the other three arms
             # use. It is not cosmetic here: the wrist fisheye intrinsics live in
             # the gripper's MCU flash, so the gripper has to be open to be read,

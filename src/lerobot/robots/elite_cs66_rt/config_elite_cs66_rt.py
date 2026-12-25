@@ -84,7 +84,7 @@ class EliteCS66RTConfig(RobotConfig):
     servoj_lookahead_time: float = 0.1
     servoj_gain: int = 300
     sender_rt_priority: int = 40  # Native sender SCHED_FIFO priority. 0 inherits the launching thread's policy.
-    command_timeout_ms: int = 200
+    command_timeout_ms: int = 500
     # Native streaming always runs; this flag selects async vs blocking reset.
     use_background_servo_loop: bool = True
     command_stale_timeout_s: float = 0.5
@@ -171,7 +171,7 @@ class EliteCS66RTConfig(RobotConfig):
     start_position_rad: list[float] = field(default_factory=lambda: [0.0, -1.5708, -1.5708, -1.5708, 1.5708, 0.0])
     start_move_duration_s: float = 3.0
     home_move_duration_s: float = 3.0
-    move_j_timeout_ms: int = 200
+    move_j_timeout_ms: int = 800
 
     # Minimum total wall time between EliteDriver() construction and the
     # first writeServoj. SDK example sleeps ~1 s after isRobotConnected()
@@ -233,6 +233,12 @@ class EliteCS66RTConfig(RobotConfig):
     gripper: GripperConfig | None = None
     tool_rs485: EliteToolRS485Config = field(default_factory=EliteToolRS485Config)
 
+    # Robot payload (tool + gripper) declared to the controller via setPayload at
+    # connect. None leaves the controller's existing pendant payload untouched.
+    # mass in kg; cog in m relative to the flange frame.
+    payload_mass: float | None = None
+    payload_cog: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.19])
+
     # External cameras.
     cameras: dict[str, CameraConfig] = field(default_factory=dict)
 
@@ -244,6 +250,11 @@ class EliteCS66RTConfig(RobotConfig):
 
     def __post_init__(self):
         validate_reset_config(self)
+        if self.payload_mass is not None:
+            if self.payload_mass < 0 or self.payload_mass > 10.0:
+                raise ValueError(f"payload_mass must be in [0, 10] kg when set, got {self.payload_mass}")
+            if len(self.payload_cog) != 3:
+                raise ValueError(f"payload_cog must have 3 elements [x, y, z] (m), got {self.payload_cog}")
         if self.native_ik_max_iterations < 1:
             raise ValueError("native_ik_max_iterations must be positive")
         if not math.isfinite(self.native_joint_velocity_scale) or self.native_joint_velocity_scale <= 0:

@@ -306,6 +306,10 @@ def test_single_and_bimanual_planner_defaults_agree():
     assert single.max_ang_speed == bi.max_ang_speed is None
     assert single.native_max_tcp_linear_velocity == bi.native_max_tcp_linear_velocity is None
     assert single.native_max_tcp_angular_velocity == bi.native_max_tcp_angular_velocity is None
+    assert single.command_timeout_ms == bi.command_timeout_ms == 500
+    assert single.move_j_timeout_ms == bi.move_j_timeout_ms == 800
+    assert single.payload_mass == bi.payload_mass is None
+    assert single.payload_cog == bi.payload_cog
     assert single.servoj_lookahead_time == bi.servoj_lookahead_time
     assert single.servoj_gain == bi.servoj_gain
     assert single.native_preserve_configuration and bi.native_preserve_configuration
