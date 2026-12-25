@@ -1352,11 +1352,13 @@ class BiEliteCS66RT(Robot):
     def _trace_send_action(self, side: str, action: dict[str, Any], target_tcp: np.ndarray) -> None:
         if not self.config.trace_servoj:
             return
-        try:
-            current = _controller_tcp_to_pose6(self._rtsi[side].getActualTCPPose())
-        except Exception:
-            return
-        last = self._last_tcp_command[side].copy() if self._last_tcp_command[side] is not None else current.copy()
+        if self._last_tcp_command[side] is not None:
+            last = self._last_tcp_command[side].copy()
+        else:
+            try:
+                last = _controller_tcp_to_pose6(self._rtsi[side].getActualTCPPose())
+            except Exception:
+                return
 
         d_lin_vs_last = float(np.linalg.norm(target_tcp[:3] - last[:3]))
         tgt_rot = Rotation.from_rotvec(target_tcp[3:6])
