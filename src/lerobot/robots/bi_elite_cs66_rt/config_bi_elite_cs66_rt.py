@@ -20,6 +20,7 @@ connect, so no gripper SN is configured. Action / observation keys are
 """
 
 import math
+import warnings
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
@@ -111,8 +112,6 @@ class BiEliteCS66RTConfig(RobotConfig):
     # Host-side stale threshold; validated as command_stale_timeout_s*1000 >=
     # command_timeout_ms so the host keeps feeding (idle) before the controller times out.
     command_stale_timeout_s: float = 0.5
-    # Deprecated Python compatibility field. Use sender_rt_priority for native senders.
-    servo_fifo_scheduling: bool = False
     # Joint-reference duration; completion additionally requires fresh measured
     # joint angle and speed within tolerance throughout the stable dwell.
     reset_duration_s: float = 3.0
@@ -121,12 +120,10 @@ class BiEliteCS66RTConfig(RobotConfig):
     reset_velocity_tolerance_rad_s: float = 0.01
     reset_stable_dwell_s: float = 0.2
     reset_feedback_timeout_s: float = 0.5
-    # Recipe-level TCP speed caps, per arm (m/s, rad/s). The native planner limits its
-    # Cartesian path to min(this, native_max_tcp_*), so these only ever tighten the
-    # planner default; None leaves native_max_tcp_* as the effective cap. Set them to
-    # smooth a jumpy leader (fast wrist rotation, VR tracking spike, clutch re-engage).
-    max_lin_speed: float | None = None  # m/s; None keeps native_max_tcp_linear_velocity
-    max_ang_speed: float | None = None  # rad/s; None keeps native_max_tcp_angular_velocity
+    # Canonical TCP speed caps, per arm (m/s, rad/s), applied by the native planner.
+    # None uses the native planner defaults (0.5 m/s, 1.0 rad/s).
+    max_lin_speed: float | None = None  # m/s
+    max_ang_speed: float | None = None  # rad/s
 
     # Workspace reachability guard (per arm). Distance (m) from each arm's base
     # origin beyond which a commanded TCP target is treated as unreachable: the
@@ -156,14 +153,18 @@ class BiEliteCS66RTConfig(RobotConfig):
     native_configuration_margin: float = math.radians(3.0)
     native_configuration_joint_span: float = math.pi - 1e-3
     native_boundary_orientation_tolerance: float = 0.01
-    native_max_tcp_linear_velocity: float = 0.5  # m/s, planning cap (native/single-arm default)
-    native_max_tcp_angular_velocity: float = 1.0  # rad/s, planning cap
-    native_joint_velocity_scale: float = 1.0  # fraction of official URDF limit
+    # Deprecated aliases for max_lin_speed / max_ang_speed. Keep unset (None)
+    # and configure max_lin_speed / max_ang_speed directly.
+    native_max_tcp_linear_velocity: float | None = None
+    native_max_tcp_angular_velocity: float | None = None
+    # Fraction of official URDF joint velocity limit; when native_joint_motion_limits
+    # is True (default), keep at 1.0 and tune native_max_joint_velocity directly.
+    native_joint_velocity_scale: float = 1.0
     # Joint trajectory limits; defaults match the Elite recipes (rad/s, rad/s², rad/s³).
     native_joint_target_horizon: float = 0.0  # deprecated, ignored: limits now track the IK reference
     native_joint_tracking_gain: float | None = None  # 1/s, default 20
     # Cartesian smoothing before IK (opt-in). Limits are magnitudes of the linear /
-    # angular TCP twist; velocity comes from native_max_tcp_*_velocity.
+    # angular TCP twist; velocity comes from max_lin_speed / max_ang_speed.
     native_cartesian_motion_limits: bool = False
     native_max_linear_acceleration: float | None = None  # m/s², default 2.0
     native_max_angular_acceleration: float | None = None  # rad/s², default 5.0
@@ -353,16 +354,38 @@ class BiEliteCS66RTConfig(RobotConfig):
                 raise ValueError(f"{name} must be positive and finite")
         if self.native_ik_max_iterations < 1:
             raise ValueError("native_ik_max_iterations must be positive")
-        for name in (
-            "native_max_tcp_linear_velocity",
-            "native_max_tcp_angular_velocity",
-            "native_joint_velocity_scale",
-        ):
-            value = getattr(self, name)
-            if not math.isfinite(value) or value <= 0:
-                raise ValueError(f"{name} must be finite and positive")
+        if not math.isfinite(self.native_joint_velocity_scale) or self.native_joint_velocity_scale <= 0:
+            raise ValueError("native_joint_velocity_scale must be finite and positive")
         if self.native_joint_velocity_scale > 1:
             raise ValueError("native_joint_velocity_scale must not exceed 1")
+        for canonical_name, legacy_name in (
+            ("max_lin_speed", "native_max_tcp_linear_velocity"),
+            ("max_ang_speed", "native_max_tcp_angular_velocity"),
+        ):
+            canonical_val = getattr(self, canonical_name)
+            legacy_val = getattr(self, legacy_name)
+            for name, value in ((canonical_name, canonical_val), (legacy_name, legacy_val)):
+                if value is not None and (not math.isfinite(value) or value <= 0):
+                    raise ValueError(f"{name} must be finite and positive when set, got {value}")
+            if legacy_val is not None:
+                warnings.warn(
+                    f"{legacy_name} is deprecated; use {canonical_name} instead.",
+                    DeprecationWarning,
+                    stacklevel=2,
+                )
+                if canonical_val is not None and not math.isclose(canonical_val, legacy_val, rel_tol=1e-9, abs_tol=1e-12):
+                    raise ValueError(
+                        f"{canonical_name}={canonical_val} conflicts with deprecated "
+                        f"{legacy_name}={legacy_val}; set only {canonical_name}."
+                    )
+        for name in (
+            "native_max_joint_velocity",
+            "native_max_joint_acceleration",
+            "native_max_joint_jerk",
+        ):
+            limits = getattr(self, name)
+            if limits is not None and (len(limits) != 6 or not all(math.isfinite(v) and v > 0 for v in limits)):
+                raise ValueError(f"{name} must be 6 finite positive values when set, got {limits}")
         for name in ("left_tool_transform", "right_tool_transform"):
             tool = getattr(self, name)
             if tool is not None and (len(tool) != 16 or not all(math.isfinite(v) for v in tool)):
@@ -381,13 +404,8 @@ class BiEliteCS66RTConfig(RobotConfig):
             )
         if not 100 <= self.servoj_gain <= 2000:
             raise ValueError(f"servoj_gain must be in [100, 2000] (Elite SDK requirement), got {self.servoj_gain}")
-        for _name, _val in (
-            ("max_lin_speed", self.max_lin_speed),
-            ("max_ang_speed", self.max_ang_speed),
-            ("max_reach_radius", self.max_reach_radius),
-        ):
-            if _val is not None and _val <= 0:
-                raise ValueError(f"{_name} must be > 0 when set (None disables it), got {_val}")
+        if self.max_reach_radius is not None and self.max_reach_radius <= 0:
+            raise ValueError(f"max_reach_radius must be > 0 when set (None disables it), got {self.max_reach_radius}")
         if self.command_timeout_ms < 5:
             raise ValueError(f"command_timeout_ms must be >= 5 (Elite SDK lower bound), got {self.command_timeout_ms}")
         if self.command_stale_timeout_s <= 0:

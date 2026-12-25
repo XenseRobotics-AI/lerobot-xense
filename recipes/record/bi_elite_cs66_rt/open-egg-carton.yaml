@@ -123,8 +123,8 @@ robot:
   # and their w-band hold locked the right arm in normal workspace (2026-10-15,
   # w=0.048 -> s=0). They have been removed; those keys are now rejected.
   # Per-servo-tick velocity ceiling — smooths jumpy Pico4 wrist tracking at the source.
-  max_lin_speed: 0.25 # m/s; the native planner uses min(this, native_max_tcp_linear_velocity)
-  max_ang_speed: 1.0  # rad/s; the native planner uses min(this, native_max_tcp_angular_velocity)
+  max_lin_speed: 0.25 # m/s; native planner TCP linear speed cap
+  max_ang_speed: 1.0  # rad/s; native planner TCP angular speed cap
 
   # ── Native motion planning & safety (libpyelite) ────────────────────────────
   # Same keys as third_party/libpyelite/examples/sim_safety.json. The simulator

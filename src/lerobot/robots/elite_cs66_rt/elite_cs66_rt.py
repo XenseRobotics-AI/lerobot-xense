@@ -109,8 +109,6 @@ def _configure_native_driver(cfg, config, tool, side=None, world_from_base=None)
     from libpyelite.control_profile import configure_native_driver
 
     configure_native_driver(cfg, config, tool, side, world_from_base)
-    for field in fields:
-        setattr(cfg.planner, field, getattr(config, "native_" + field))
 
 
 def _validate_configuration_model(cs, cfg) -> None:
@@ -412,9 +410,6 @@ class EliteCS66RT(Robot):
         cfg = self._cs.EliteDriverConfig()
         cfg.robot_ip = self.config.robot_ip
         cfg.local_ip = self.config.local_ip
-        cfg.servoj_time = self.config.servoj_time
-        cfg.servoj_lookahead_time = self.config.servoj_lookahead_time
-        cfg.servoj_gain = self.config.servoj_gain
         # Headless is the only supported deployment path for this fleet:
         # SDK injects external_control.script via primary 30001; no teach
         # pendant / External Control plug-in involved. See
@@ -436,7 +431,7 @@ class EliteCS66RT(Robot):
             )
         self.logger.info(
             f"native planner TCP caps: {cfg.planner.max_linear_velocity:g} m/s, "
-            f"{cfg.planner.max_angular_velocity:g} rad/s (min of max_*_speed and native_max_tcp_*)"
+            f"{cfg.planner.max_angular_velocity:g} rad/s"
         )
         return cfg
 

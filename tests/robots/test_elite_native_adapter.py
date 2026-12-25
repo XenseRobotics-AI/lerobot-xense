@@ -277,19 +277,47 @@ def test_incompatible_wheel_is_rejected_before_connect(monkeypatch):
         _import_elite_sdk()
 
 
-def test_recipe_speed_cap_only_tightens_the_planner():
+def test_recipe_speed_cap_sets_planner_directly():
     native = _native_cfg()
     _configure_native_driver(native, EliteCS66RTConfig(max_lin_speed=0.25, max_ang_speed=2.0), None)
     assert native.planner.max_linear_velocity == 0.25
+    assert native.planner.max_angular_velocity == 2.0
+
+
+def test_deprecated_native_tcp_speed_aliases_warn_and_reject_conflicts():
+    native = _native_cfg()
+    with pytest.warns(DeprecationWarning, match="native_max_tcp_linear_velocity"):
+        config = EliteCS66RTConfig(native_max_tcp_linear_velocity=0.8)
+    with pytest.warns(DeprecationWarning, match="native_max_tcp_linear_velocity"):
+        _configure_native_driver(native, config, None)
+    assert native.planner.max_linear_velocity == 0.8
     assert native.planner.max_angular_velocity == 1.0
+
+    with (
+        pytest.warns(DeprecationWarning, match="native_max_tcp_linear_velocity"),
+        pytest.raises(ValueError, match="conflicts with deprecated native_max_tcp_linear_velocity"),
+    ):
+        BiEliteCS66RTConfig(max_lin_speed=1.0, native_max_tcp_linear_velocity=0.5)
 
 
 def test_single_and_bimanual_planner_defaults_agree():
     single, bi = EliteCS66RTConfig(), BiEliteCS66RTConfig()
-    assert single.native_max_tcp_linear_velocity == bi.native_max_tcp_linear_velocity
-    assert single.native_max_tcp_angular_velocity == bi.native_max_tcp_angular_velocity
+    assert single.max_lin_speed == bi.max_lin_speed is None
+    assert single.max_ang_speed == bi.max_ang_speed is None
+    assert single.native_max_tcp_linear_velocity == bi.native_max_tcp_linear_velocity is None
+    assert single.native_max_tcp_angular_velocity == bi.native_max_tcp_angular_velocity is None
+    assert single.servoj_lookahead_time == bi.servoj_lookahead_time
+    assert single.servoj_gain == bi.servoj_gain
     assert single.native_preserve_configuration and bi.native_preserve_configuration
     assert single.native_joint_motion_limits and bi.native_joint_motion_limits
+
+
+@pytest.mark.parametrize("cls", [EliteCS66RTConfig, BiEliteCS66RTConfig])
+def test_servoj_tuning_reaches_native_driver(cls):
+    native = _native_cfg()
+    _configure_native_driver(native, cls(servoj_lookahead_time=0.05, servoj_gain=700), None)
+    assert native.servoj_lookahead_time == pytest.approx(0.05)
+    assert native.servoj_gain == 700
 
 
 @pytest.mark.parametrize("cls", [EliteCS66RTConfig, BiEliteCS66RTConfig])

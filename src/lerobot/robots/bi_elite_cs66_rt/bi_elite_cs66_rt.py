@@ -412,9 +412,6 @@ class BiEliteCS66RT(Robot):
         cfg = self._cs.EliteDriverConfig()
         cfg.robot_ip = self._arm_ip(side)
         cfg.local_ip = self._arm_local_ip(side)
-        cfg.servoj_time = self.config.servoj_time
-        cfg.servoj_lookahead_time = self.config.servoj_lookahead_time
-        cfg.servoj_gain = self.config.servoj_gain
         cfg.headless_mode = True
         # Two EliteDriver instances on one host can't share the local reverse /
         # trajectory / script-command TCP server ports — the 2nd arm would hit
@@ -452,7 +449,7 @@ class BiEliteCS66RT(Robot):
             )
         self.logger.info(
             f"{side} native planner TCP caps: {cfg.planner.max_linear_velocity:g} m/s, "
-            f"{cfg.planner.max_angular_velocity:g} rad/s (min of max_*_speed and native_max_tcp_*)"
+            f"{cfg.planner.max_angular_velocity:g} rad/s"
         )
         self._native_tools[side] = list(cfg.tool)
         return cfg
