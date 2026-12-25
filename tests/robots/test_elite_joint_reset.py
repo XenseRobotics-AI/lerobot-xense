@@ -662,14 +662,21 @@ def test_unavailable_native_policy_field_is_explicit(field):
         _configure_native_driver(native, EliteCS66RTConfig(), None)
 
 
-def test_policy_mapping_is_explicit_without_native_extension(monkeypatch):
-    delegate = Mock()
+def test_adapter_preserves_policy_set_by_control_profile(monkeypatch):
+    # Distinct input and output values expose any adapter writes after delegation.
+    config = EliteCS66RTConfig(native_preserve_configuration=False)
+    resolved_policy = {
+        "preserve_configuration": True,
+        "configuration_margin": 0.08,
+        "configuration_joint_span": 2.8,
+        "boundary_orientation_tolerance": 0.02,
+    }
+
+    def apply_profile(driver, *_):
+        vars(driver.planner).update(resolved_policy)
+
+    delegate = Mock(side_effect=apply_profile)
     monkeypatch.setitem(sys.modules, "libpyelite.control_profile", SimpleNamespace(configure_native_driver=delegate))
-    config = EliteCS66RTConfig(
-        native_configuration_margin=0.08,
-        native_configuration_joint_span=2.8,
-        native_boundary_orientation_tolerance=0.02,
-    )
     planner = SimpleNamespace(
         preserve_configuration=False,
         configuration_margin=0.0,
@@ -677,14 +684,11 @@ def test_policy_mapping_is_explicit_without_native_extension(monkeypatch):
         boundary_orientation_tolerance=0.0,
     )
     native = SimpleNamespace(max_consecutive_write_failures=1, planner=planner)
+
     _configure_native_driver(native, config, None)
+
     delegate.assert_called_once_with(native, config, None, None, None)
-    assert vars(planner) == {
-        "preserve_configuration": True,
-        "configuration_margin": 0.08,
-        "configuration_joint_span": 2.8,
-        "boundary_orientation_tolerance": 0.02,
-    }
+    assert vars(native.planner) == resolved_policy
 
 
 @pytest.mark.parametrize("bad", ["lower", "upper", "velocity", "shape", "order"])
