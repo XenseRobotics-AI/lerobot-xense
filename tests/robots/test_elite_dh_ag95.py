@@ -240,3 +240,41 @@ def test_robot_disconnect_retries_tool_cleanup_after_arm_handles_are_gone(robot)
     for side, _ in sides:
         g = r._gripper if side is None else r._gripper[side]
         g.disconnect.assert_called_once()
+
+
+def test_tool_io_pauses_native_servo_around_modbus_transactions(bridge):
+    b, driver, _ = bridge
+    b.open(1, 115200)
+    events = []
+    driver.beginToolIoPause.side_effect = lambda settle, timeout: events.append(("begin", settle, timeout))
+    driver.endToolIoPause.side_effect = lambda: events.append(("end",))
+    b._client = Mock()
+    b._client.read_register.side_effect = lambda addr: (events.append(("read", addr)), 1)[1]
+    b._client.write_register.side_effect = lambda addr, val: events.append(("write", addr, val))
+
+    assert b.read_register(0x0200) == 1
+    b.write_register(0x0103, 500)
+    assert events == [
+        ("begin", tool._SERVO_IDLE_SETTLE_S, 3.0),
+        ("read", 0x0200),
+        ("end",),
+        ("begin", tool._SERVO_IDLE_SETTLE_S, 3.0),
+        ("write", 0x0103, 500),
+        ("end",),
+    ]
+
+    events.clear()
+    b._client.write_register.side_effect = TimeoutError("timed out")
+    with pytest.raises(TimeoutError, match="timed out"):
+        b.write_register(0x0103, 0)
+    assert events == [
+        ("begin", tool._SERVO_IDLE_SETTLE_S, 3.0),
+        ("end",),
+    ]
+
+    events.clear()
+    driver.beginToolIoPause.side_effect = RuntimeError("servo faulted")
+    with pytest.raises(RuntimeError, match="servo faulted"):
+        b.read_register(0x0200)
+    assert events == []
+    b.close()
