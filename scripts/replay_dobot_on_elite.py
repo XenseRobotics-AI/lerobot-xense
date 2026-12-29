@@ -3,7 +3,7 @@
 
 Key safety design for bare-flange (no gripper mounted) verification:
 - Never connects or probes TacCap / gripper hardware (`gripper=None`).
-- Runs full-episode offline IK & minimum flange-height pre-check before touching hardware.
+- Runs full-episode offline IK & Z-clearance report before touching hardware.
 - Connects with `go_to_start=False`, auto-aligns with the controller's active pendant TCP,
   unwraps J1/J6 to the closest branch (preventing cable wrap), and asks for explicit Enter
   confirmation before both the initial MoveJ and trajectory streaming.
@@ -32,6 +32,7 @@ DEFAULT_ROBOT_IP = "192.168.111.102"
 # Virtual TacCap TCP calibrated on 192.168.111.102 right arm (-90 deg wrist clocking).
 # With this mounting, TacCap tool axes already match Dobot DH-AG95 (tool_yaw_deg = 0).
 DEFAULT_TOOL_XYZ = (0.00169, -0.04471, 0.21334)
+DEFAULT_MIN_FLANGE_Z_M = 0.05
 # Fallback seed branch matching the right arm's natural elbow-up configuration.
 DEFAULT_SEED_Q_RAD = np.array([3.11362, -1.42725, 2.00239, -1.96193, -1.47410, 0.22052], dtype=np.float64)
 
@@ -148,6 +149,28 @@ def _seed_for_alignment(base_seed_q: np.ndarray, world_yaw_deg: float, tool_yaw_
     return seed
 
 
+def _validate_offline_safety(
+    stats: dict,
+    *,
+    min_flange_z: float | None = DEFAULT_MIN_FLANGE_Z_M,
+    min_tcp_z: float | None = None,
+) -> None:
+    if stats["ik_failed_frames"] > 0:
+        raise RuntimeError(f"Offline IK pre-check failed on {stats['ik_failed_frames']} frames; aborting for safety.")
+    if min_flange_z is not None and stats["flange_z_min_m"] < min_flange_z:
+        raise RuntimeError(
+            f"Physical flange minimum height z={stats['flange_z_min_m']:.3f} m is dangerously low "
+            f"(< {min_flange_z:.3f} m); aborting."
+        )
+    if min_tcp_z is not None and stats["tcp_xyz_min_m"][2] < min_tcp_z:
+        tcp_z_min = stats["tcp_xyz_min_m"][2]
+        suggested_z_offset = max(0.05, math.ceil((min_tcp_z - tcp_z_min + 0.02) * 100.0) / 100.0)
+        raise RuntimeError(
+            f"TCP minimum height z={tcp_z_min:.3f} m is below --min-tcp-z={min_tcp_z:.3f} m. "
+            f"Pass --z-offset {suggested_z_offset:.2f} for an air test, or omit --min-tcp-z."
+        )
+
+
 def _unwrap_to_nearest(target_q: np.ndarray, current_q: np.ndarray, lower: np.ndarray, upper: np.ndarray) -> np.ndarray:
     """Shift periodic joints by multiples of 2*pi to stay closest to current_q within limits."""
     out = target_q.copy()
@@ -206,7 +229,7 @@ def _offline_precheck(
     return qs[0].copy(), stats
 
 
-def main(argv: list[str] | None = None) -> int:
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Safe real-robot replay of Dobot Nova5 TCP dataset on bare-flange Elite CS66 (virtual TacCap TCP)."
     )
@@ -231,28 +254,50 @@ def main(argv: list[str] | None = None) -> int:
         default=0.0,
         help="Tool frame yaw around +Z_tool (deg; adjust by 90/-90/180 if jaw orientation differs from dataset)",
     )
-    parser.add_argument("--z-offset", type=float, default=0.0,
-                        help="Extra vertical safety offset in meters (e.g. 0.05 or 0.10 for air dry-run)")
-    parser.add_argument("--speed-scale", type=float, default=0.5,
-                        help="Playback speed multiplier (e.g. 0.3 for slow check, 0.5 default, 1.0 real-time)")
+    parser.add_argument(
+        "--z-offset",
+        type=float,
+        default=0.0,
+        help="Extra vertical offset in meters added to trajectory Z (e.g. 0.13 for an air test)",
+    )
+    parser.add_argument(
+        "--min-tcp-z",
+        type=float,
+        default=None,
+        help="Optional minimum allowed TCP Z relative to base_link z=0 (m). Disabled by default.",
+    )
+    parser.add_argument(
+        "--speed-scale",
+        type=float,
+        default=0.5,
+        help="Playback speed multiplier (e.g. 0.3 for slow check, 0.5 default, 1.0 real-time)",
+    )
     parser.add_argument("--max-lin-speed", type=float, default=0.25, help="Native planner TCP linear speed cap (m/s)")
     parser.add_argument("--max-ang-speed", type=float, default=1.0, help="Native planner TCP angular speed cap (rad/s)")
     parser.add_argument("--servoj-gain", type=int, default=300, help="Elite servoj P gain [100..2000], default 300")
     parser.add_argument("--start-move-duration", type=float, default=5.0, help="Duration (s) for initial MoveJ to frame 0")
     parser.add_argument("--duration", type=float, default=None, help="Optional limit on replay duration (source seconds)")
     parser.add_argument("--dry-run", action="store_true", help="Offline IK & clearance check only; do not connect to robot")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _build_parser()
     args = parser.parse_args(argv)
 
     if args.speed_scale <= 0:
         raise ValueError("--speed-scale must be > 0")
 
     tool_xyz = tuple(args.tool_xyz)
+    min_tcp_z = args.min_tcp_z
 
     # 1. Load dataset & map Dobot TCP -> virtual Elite + TacCap TCP
     actions, timestamps, fps = _load_episode(args.dataset, args.episode)
     if args.duration is not None:
         keep = timestamps <= float(args.duration)
         actions, timestamps = actions[keep], timestamps[keep]
+    if len(actions) == 0:
+        raise ValueError("Selected episode slice contains 0 frames.")
 
     world_xyz = (args.world_xyz[0], args.world_xyz[1], args.world_xyz[2] + args.z_offset)
     T_world_align = _se3_from_xyz_yaw(world_xyz, args.world_yaw_deg)
@@ -278,18 +323,15 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  Playback:         speed_scale={args.speed_scale}x (real wall time ~{timestamps[-1] / args.speed_scale:.1f} s)")
     print(f"  Planner caps:     max_lin_speed={args.max_lin_speed} m/s, max_ang_speed={args.max_ang_speed} rad/s, gain={args.servoj_gain}")
     print(f"  Virtual TCP xyz:  min={stats['tcp_xyz_min_m']} m, max={stats['tcp_xyz_max_m']} m")
+    if min_tcp_z is not None:
+        print(f"  TCP Z guard:      min_tcp_z >= {min_tcp_z:.3f} m (current min={stats['tcp_xyz_min_m'][2]:.4f} m)")
     print(f"  Physical flange Z:min={stats['flange_z_min_m']} m, max={stats['flange_z_max_m']} m (relative to base_link z=0)")
     print(f"  Offline IK:       failed={stats['ik_failed_frames']}/{stats['frames']}, max_err={stats['max_ik_pos_err_mm']:.3f} mm")
     print(f"  Frame-0 seed q0:  {stats['q0_deg']} deg")
     print(f"  Joint range:      min={stats['q_min_deg']} deg")
     print(f"                    max={stats['q_max_deg']} deg")
 
-    if stats["ik_failed_frames"] > 0:
-        raise RuntimeError(f"Offline IK pre-check failed on {stats['ik_failed_frames']} frames; aborting for safety.")
-    if stats["flange_z_min_m"] < 0.05:
-        raise RuntimeError(
-            f"Physical flange minimum height z={stats['flange_z_min_m']:.3f} m is dangerously low (< 0.05 m); aborting."
-        )
+    _validate_offline_safety(stats, min_flange_z=DEFAULT_MIN_FLANGE_Z_M, min_tcp_z=min_tcp_z)
     if args.dry_run:
         print("\n[dry-run] Pre-check passed. No connection made to robot.")
         return 0
