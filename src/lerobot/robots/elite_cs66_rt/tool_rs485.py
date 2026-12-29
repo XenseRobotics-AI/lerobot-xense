@@ -13,7 +13,7 @@ import socket
 import subprocess
 import time
 import uuid
-from contextlib import contextmanager, suppress
+from contextlib import suppress
 
 from lerobot.grippers.dh_ag95.modbus_rtu import ModbusRTUClient
 from lerobot.utils.robot_utils import best_effort
@@ -22,13 +22,6 @@ from .config_tool_rs485 import EliteToolRS485Config
 
 # Same boot allowance as Dobot's tested test_dh_gripper_open_close.py.
 _TOOL_POWER_WAIT_S = 2.0
-# Elite CS66 crbt.ko (get_func_write_data) corrupts FPGA slot 14 (TCI) whenever
-# /dev/slots is active during servoj/speedj/stopj. Pause native servoj into
-# MODE_IDLE until the controller's stopj finishes (measured joint speeds within
-# the stationary threshold) plus this settle window so /dev/slots drains before
-# issuing a Modbus RTU frame over /dev/ttyTCI0.
-_SERVO_IDLE_SETTLE_S = 0.045
-_SERVO_PAUSE_MIN_TIMEOUT_S = 3.0
 
 
 class EliteToolRS485:
@@ -152,30 +145,15 @@ class EliteToolRS485:
                 self.close()
             raise
 
-    @contextmanager
-    def _tool_io_window(self):
-        begin = getattr(self._driver, "beginToolIoPause", None)
-        end = getattr(self._driver, "endToolIoPause", None)
-        if begin is None or end is None:
-            yield
-            return
-        begin(_SERVO_IDLE_SETTLE_S, max(_SERVO_PAUSE_MIN_TIMEOUT_S, self._config.transaction_timeout_s))
-        try:
-            yield
-        finally:
-            end()
-
     def read_register(self, address: int) -> int:
         if self._client is None:
             raise ConnectionError("Elite tool RS485 is closed")
-        with self._tool_io_window():
-            return self._client.read_register(address)
+        return self._client.read_register(address)
 
     def write_register(self, address: int, value: int) -> None:
         if self._client is None:
             raise ConnectionError("Elite tool RS485 is closed")
-        with self._tool_io_window():
-            self._client.write_register(address, value)
+        self._client.write_register(address, value)
 
     def close(self) -> None:
         if self._client is not None:
