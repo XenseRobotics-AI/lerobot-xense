@@ -3,12 +3,10 @@
 
 Key safety design for bare-flange (no gripper mounted) verification:
 - Never connects or probes TacCap / gripper hardware (`gripper=None`).
-- Explicitly pins `tool_transform` to the virtual TacCap TCP offset so the bare flange
-  stays ~21 cm above the virtual fingertip target instead of plunging to table height.
 - Runs full-episode offline IK & minimum flange-height pre-check before touching hardware.
-- Connects with `go_to_start=False`, reads live joint angles, unwraps J1/J6 to the
-  closest branch (preventing cable wrap), and asks for explicit Enter confirmation before
-  both the initial MoveJ and trajectory streaming.
+- Connects with `go_to_start=False`, auto-aligns with the controller's active pendant TCP,
+  unwraps J1/J6 to the closest branch (preventing cable wrap), and asks for explicit Enter
+  confirmation before both the initial MoveJ and trajectory streaming.
 """
 
 from __future__ import annotations
@@ -19,7 +17,6 @@ import math
 import time
 from pathlib import Path
 
-import libpyelite as cs
 import numpy as np
 import pyarrow.parquet as pq
 
@@ -74,6 +71,43 @@ def _matrix_to_action(T: np.ndarray) -> dict[str, float]:
     }
 
 
+def _remap_targets_to_controller_tcp(
+    targets: np.ndarray,
+    desired_tool_4x4: np.ndarray,
+    controller_tool_4x4: np.ndarray,
+) -> np.ndarray:
+    """Express desired-TCP targets in the controller's active pendant TCP frame.
+
+    Enforces `T_flange @ controller_tool == T_stream` <=> `T_flange @ desired_tool == T_target`,
+    so libpyelite's startServo() FK-vs-controller-TCP check stays strictly enabled even when
+    the teach pendant has a different TCP (e.g. bare flange [0,0,0]) than `--tool-xyz`.
+    """
+    T_desired_to_controller = np.linalg.inv(desired_tool_4x4) @ controller_tool_4x4
+    return targets @ T_desired_to_controller
+
+
+def _rotation_angle_deg(R: np.ndarray) -> float:
+    trace_val = float(np.clip((np.trace(R[:3, :3]) - 1.0) * 0.5, -1.0, 1.0))
+    return math.degrees(math.acos(trace_val))
+
+
+def _get_active_controller_tool(robot: EliteCS66RT, fallback_tool_4x4: np.ndarray) -> np.ndarray:
+    """Recover the exact 4x4 tool0 <- controller TCP transform used by libpyelite."""
+    driver = getattr(robot, "_driver", None)
+    if driver is not None and hasattr(driver, "status"):
+        st = driver.status()
+        if hasattr(st, "commanded_q") and hasattr(st, "commanded_pose"):
+            import libpyelite as cs
+
+            T_fl = np.asarray(
+                cs.PinkIKModel(cs.model_path(), np.eye(4)).fk(list(st.commanded_q)),
+                dtype=np.float64,
+            ).reshape(4, 4)
+            T_cmd = np.asarray(st.commanded_pose, dtype=np.float64).reshape(4, 4)
+            return np.linalg.inv(T_fl) @ T_cmd
+    return fallback_tool_4x4.copy()
+
+
 def _load_episode(dataset_root: Path, episode_index: int) -> tuple[np.ndarray, np.ndarray, float]:
     root = dataset_root.resolve(strict=True)
     info = json.loads((root / "meta/info.json").read_text(encoding="utf-8"))
@@ -100,6 +134,20 @@ def _load_episode(dataset_root: Path, episode_index: int) -> tuple[np.ndarray, n
     return actions, timestamps, fps
 
 
+def _seed_for_alignment(base_seed_q: np.ndarray, world_yaw_deg: float, tool_yaw_deg: float) -> np.ndarray:
+    """Shift periodic base/wrist seed joints when yaw alignment is non-zero.
+
+    CS66 J1 rotates around +Z_base and J6 rotates around +Z_flange. Without shifting
+    the seed, a 180 deg tool_yaw can pull PinkIK onto an alternate shoulder/elbow branch.
+    """
+    seed = base_seed_q.astype(np.float64, copy=True)
+    if world_yaw_deg:
+        seed[0] = ((seed[0] + math.radians(world_yaw_deg) + math.pi) % (2.0 * math.pi)) - math.pi
+    if tool_yaw_deg:
+        seed[5] = ((seed[5] + math.radians(tool_yaw_deg) + math.pi) % (2.0 * math.pi)) - math.pi
+    return seed
+
+
 def _unwrap_to_nearest(target_q: np.ndarray, current_q: np.ndarray, lower: np.ndarray, upper: np.ndarray) -> np.ndarray:
     """Shift periodic joints by multiples of 2*pi to stay closest to current_q within limits."""
     out = target_q.copy()
@@ -118,6 +166,8 @@ def _offline_precheck(
     seed_q: np.ndarray,
 ) -> tuple[np.ndarray, dict]:
     """Run PinkIK across the full episode offline and verify reachability & flange clearance."""
+    import libpyelite as cs
+
     ik_tcp = cs.PinkIKModel(cs.model_path(), tool_4x4)
     ik_flange = cs.PinkIKModel(cs.model_path(), np.eye(4))
 
@@ -166,12 +216,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--local-ip", type=str, default="", help="Optional local NIC IP on robot subnet")
     parser.add_argument("--tool-xyz", type=float, nargs=3, default=DEFAULT_TOOL_XYZ, metavar=("X", "Y", "Z"),
                         help="Virtual TacCap TCP offset in tool0 frame (m). Default: 192.168.111.102 calibrated offset.")
-    parser.add_argument("--world-xyz", type=float, nargs=3, default=(0.0, 0.0, 0.0), metavar=("X", "Y", "Z"),
-                        help="Base frame translation T_elite_from_dobot (m)")
-    parser.add_argument("--world-yaw-deg", type=float, default=0.0,
-                        help="Base frame yaw rotation around +Z (deg)")
-    parser.add_argument("--tool-yaw-deg", type=float, default=0.0,
-                        help="Tool frame yaw around +Z_tool (0 deg for -90 deg right-wrist TacCap, 90 deg for 0 deg single-arm URDF)")
+    parser.add_argument(
+        "--world-xyz",
+        type=float,
+        nargs=3,
+        default=(0.0, 0.0, 0.0),
+        metavar=("X", "Y", "Z"),
+        help="Base frame translation T_elite_from_dobot (m)",
+    )
+    parser.add_argument("--world-yaw-deg", type=float, default=0.0, help="Base frame yaw rotation around +Z (deg)")
+    parser.add_argument(
+        "--tool-yaw-deg",
+        type=float,
+        default=0.0,
+        help="Tool frame yaw around +Z_tool (deg; adjust by 90/-90/180 if jaw orientation differs from dataset)",
+    )
     parser.add_argument("--z-offset", type=float, default=0.0,
                         help="Extra vertical safety offset in meters (e.g. 0.05 or 0.10 for air dry-run)")
     parser.add_argument("--speed-scale", type=float, default=0.5,
@@ -186,6 +245,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.speed_scale <= 0:
         raise ValueError("--speed-scale must be > 0")
+
+    tool_xyz = tuple(args.tool_xyz)
 
     # 1. Load dataset & map Dobot TCP -> virtual Elite + TacCap TCP
     actions, timestamps, fps = _load_episode(args.dataset, args.episode)
@@ -205,15 +266,16 @@ def main(argv: list[str] | None = None) -> int:
         targets[i] = T_world_align @ T_dobot @ T_tool_align
 
     tool_4x4 = np.eye(4, dtype=np.float64)
-    tool_4x4[:3, 3] = args.tool_xyz
+    tool_4x4[:3, 3] = tool_xyz
 
-    # 2. Offline full-episode IK & flange-clearance pre-check
-    q0, stats = _offline_precheck(targets, tool_4x4, DEFAULT_SEED_Q_RAD)
+    # 2. Offline full-episode IK & clearance pre-check
+    seed_q = _seed_for_alignment(DEFAULT_SEED_Q_RAD, args.world_yaw_deg, args.tool_yaw_deg)
+    q0, stats = _offline_precheck(targets, tool_4x4, seed_q)
     print("=== Offline Pre-Check (Virtual TacCap TCP, Bare Flange) ===")
     print(f"  Dataset:          {args.dataset} (episode {args.episode}, {stats['frames']} frames @ {fps:.0f} Hz)")
     print(f"  Virtual TCP tool: xyz={list(args.tool_xyz)} m (flange stays ~{args.tool_xyz[2]*100:.1f} cm above virtual TCP)")
     print(f"  Alignment:        world_xyz={list(world_xyz)} m, world_yaw={args.world_yaw_deg} deg, tool_yaw={args.tool_yaw_deg} deg")
-    print(f"  Playback:         speed_scale={args.speed_scale}x (real wall time ~{timestamps[-1]/args.speed_scale:.1f} s)")
+    print(f"  Playback:         speed_scale={args.speed_scale}x (real wall time ~{timestamps[-1] / args.speed_scale:.1f} s)")
     print(f"  Planner caps:     max_lin_speed={args.max_lin_speed} m/s, max_ang_speed={args.max_ang_speed} rad/s, gain={args.servoj_gain}")
     print(f"  Virtual TCP xyz:  min={stats['tcp_xyz_min_m']} m, max={stats['tcp_xyz_max_m']} m")
     print(f"  Physical flange Z:min={stats['flange_z_min_m']} m, max={stats['flange_z_max_m']} m (relative to base_link z=0)")
@@ -233,6 +295,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     # 3. Connect to real Elite CS66 (gripper=None -> never probes TacCap)
+    # Leave tool_transform=None so EliteCS66RT derives the controller's active
+    # pendant TCP and libpyelite's startServo() FK check passes; targets are then
+    # remapped into that controller TCP frame so the physical flange and desired
+    # `--tool-xyz` tip follow the exact offline-verified trajectory.
     config = EliteCS66RTConfig(
         robot_ip=args.robot_ip,
         local_ip=args.local_ip,
@@ -241,7 +307,7 @@ def main(argv: list[str] | None = None) -> int:
         observe_joints=False,
         gripper=None,
         cameras={},
-        tool_transform=tool_4x4.ravel().tolist(),
+        tool_transform=None,
         start_position_rad=q0.tolist(),
         home_position_rad=q0.tolist(),
         start_move_duration_s=args.start_move_duration,
@@ -263,6 +329,11 @@ def main(argv: list[str] | None = None) -> int:
     robot.connect(go_to_start=False)
     try:
         assert robot._rtsi is not None
+        controller_tool_4x4 = _get_active_controller_tool(robot, tool_4x4)
+        stream_targets = _remap_targets_to_controller_tcp(targets, tool_4x4, controller_tool_4x4)
+        tcp_diff_mm = float(np.linalg.norm(controller_tool_4x4[:3, 3] - tool_4x4[:3, 3]) * 1000.0)
+        tcp_rot_diff_deg = _rotation_angle_deg(tool_4x4[:3, :3].T @ controller_tool_4x4[:3, :3])
+
         q_cur = np.asarray(robot._rtsi.getActualJointPositions(), dtype=np.float64)
         q0_safe = _unwrap_to_nearest(q0, q_cur, stats["lower_limits"], stats["upper_limits"])
         # Default home to current pose so aborting before MoveJ never moves the arm.
@@ -270,9 +341,19 @@ def main(argv: list[str] | None = None) -> int:
 
         dq_deg = np.rad2deg(q0_safe - q_cur)
         print("\n=== Live Robot Check ===")
-        print(f"  Current joints (deg): {np.round(np.rad2deg(q_cur), 2).tolist()}")
-        print(f"  Target q0      (deg): {np.round(np.rad2deg(q0_safe), 2).tolist()}")
-        print(f"  MoveJ delta    (deg): {np.round(dq_deg, 2).tolist()} (max |dq| = {np.max(np.abs(dq_deg)):.1f} deg)")
+        print(
+            f"  Controller active TCP: xyz={np.round(controller_tool_4x4[:3, 3] * 1000.0, 2).tolist()} mm, "
+            f"rot={_rotation_angle_deg(controller_tool_4x4[:3, :3]):.2f} deg"
+        )
+        print(f"  Replay desired TCP:    xyz={np.round(tool_4x4[:3, 3] * 1000.0, 2).tolist()} mm")
+        if tcp_diff_mm > 5.0 or tcp_rot_diff_deg > 2.0:
+            print(
+                f"  TCP frame remap:       ACTIVE (delta={tcp_diff_mm:.1f} mm, {tcp_rot_diff_deg:.1f} deg; "
+                "streaming in controller TCP frame to match offline-checked flange/tip pose)"
+            )
+        print(f"  Current joints (deg):  {np.round(np.rad2deg(q_cur), 2).tolist()}")
+        print(f"  Target q0      (deg):  {np.round(np.rad2deg(q0_safe), 2).tolist()}")
+        print(f"  MoveJ delta    (deg):  {np.round(dq_deg, 2).tolist()} (max |dq| = {np.max(np.abs(dq_deg)):.1f} deg)")
 
         ans = input(f"\nConfirm workspace is clear & E-stop is in hand. Press Enter to MoveJ to frame 0 ({args.start_move_duration:.1f}s), or type 'q' to abort: ").strip().lower()
         if ans == "q":
@@ -299,7 +380,7 @@ def main(argv: list[str] | None = None) -> int:
             if wait > 0:
                 precise_sleep(wait)
 
-            robot.send_action(_matrix_to_action(targets[idx]))
+            robot.send_action(_matrix_to_action(stream_targets[idx]))
 
             elapsed = time.perf_counter() - t_wall_start
             if elapsed - last_print >= 1.0 or idx == len(targets) - 1:
