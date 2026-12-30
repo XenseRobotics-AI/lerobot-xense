@@ -170,11 +170,15 @@ class BiEliteCS66RTConfig(RobotConfig):
     native_max_angular_jerk: float | None = None  # rad/s³, default 2500
     native_cartesian_tracking_gain: float | None = None  # 1/s, default 20
     native_joint_motion_limits: bool = True
+    # Allow one unsent servo sample per independent arm. VR targets still use latest-wins.
+    native_sync_servo_steps: bool = False
     native_max_joint_velocity: list[float] | None = field(default_factory=lambda: [2.6, 2.6, 3.1, 3.1, 3.1, 3.1])
     native_max_joint_acceleration: list[float] | None = field(default_factory=lambda: [40.0] * 6)
     native_max_joint_jerk: list[float] | None = field(default_factory=lambda: [5000.0] * 6)
     native_max_target_translation_jump: float = 0.0
     native_max_target_rotation_jump: float = 0.0
+    # Apply jump limits in the independent Cartesian planner only.
+    clamp_cartesian_target_jumps: bool = False
     native_max_target_joint_jump: float = 0.0
     native_check_robot_safety: bool = True
     native_max_contact_wrench: list[float] | None = None
@@ -329,6 +333,14 @@ class BiEliteCS66RTConfig(RobotConfig):
         self._serial_autodiscover = discover and gt == "serial"
 
     def _validate_shared_servo_params(self) -> None:
+        if type(self.native_sync_servo_steps) is not bool:
+            raise ValueError("native_sync_servo_steps must be a boolean")
+        if type(self.clamp_cartesian_target_jumps) is not bool:
+            raise ValueError("clamp_cartesian_target_jumps must be a boolean")
+        if self.clamp_cartesian_target_jumps and (
+            self.control_mode != BiEliteCS66RTControlMode.CARTESIAN_SERVO or self.native_collision_profile is not None
+        ):
+            raise ValueError("clamp_cartesian_target_jumps requires independent Cartesian servo planning")
         if self.payload_mass is not None:
             if self.payload_mass < 0 or self.payload_mass > 10.0:
                 raise ValueError(f"payload_mass must be in [0, 10] kg when set, got {self.payload_mass}")

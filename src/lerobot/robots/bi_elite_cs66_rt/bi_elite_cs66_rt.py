@@ -135,12 +135,17 @@ class BiEliteCS66RT(Robot):
         }
 
         self._last_tcp_command: dict[str, np.ndarray | None] = dict.fromkeys(_SIDES)
+        # Only for reporting the last accepted goal after a grip release.
+        # It must never become the starting point of another servo command.
+        self._released_tcp: dict[str, np.ndarray | None] = dict.fromkeys(_SIDES)
         self._servo_lock: dict[str, threading.Lock] = {s: threading.Lock() for s in _SIDES}
         # Monotonic time each arm's _last_tcp_command was submitted.
         self._last_submit_time: dict[str, float] = dict.fromkeys(_SIDES, 0.0)
         self._q_start: dict[str, np.ndarray | None] = dict.fromkeys(_SIDES)
         self._joint_reset = JointReset(config, self.logger)
         self._reach_warn_time: dict[str, float] = dict.fromkeys(_SIDES, 0.0)  # workspace-guard warn throttle
+        self._tracking_warn_time = dict.fromkeys(_SIDES, -float("inf"))
+        self._clamp_warn_time = dict.fromkeys(_SIDES, -float("inf"))
 
         # Prefixed key tuples (built once).
         self._tcp_pos_keys = {s: tuple(f"{s}_{k}" for k in TCP_POSITION_KEYS) for s in _SIDES}
@@ -475,6 +480,14 @@ class BiEliteCS66RT(Robot):
         self._recording_pause_error = None
         self._q_start = dict.fromkeys(_SIDES)
         self._cs = _import_elite_sdk()
+        if getattr(self.config, "native_sync_servo_steps", False) and not hasattr(
+            self._cs.EliteDriverConfig, "sync_servo_steps"
+        ):
+            raise RuntimeError("Rebuild libpyelite for native_sync_servo_steps before connecting")
+        if getattr(self.config, "clamp_cartesian_target_jumps", False) and not hasattr(
+            self._cs.EliteDriver, "submit_clamped_target"
+        ):
+            raise RuntimeError("Rebuild libpyelite for clamp_cartesian_target_jumps before connecting")
         if self.config.native_collision_profile is not None and not hasattr(
             getattr(self._cs._native, "JointStep", None), "intercepted_translation_gap"
         ):
@@ -991,6 +1004,16 @@ class BiEliteCS66RT(Robot):
                         self._driver[selected].stopServo()
             raise
 
+    @staticmethod
+    def _rollback_trace(status) -> str:
+        if not hasattr(status, "rollbacks"):  # Older wheels lack rollback diagnostics.
+            return "rollback_diagnostics=unavailable"
+        return (
+            f"rollbacks={status.rollbacks} last_rollback_sequence={status.last_rollback_sequence} "
+            f"last_seed_reason={status.last_seed_reason} "
+            f"deferred_retargets={getattr(status, 'deferred_retargets', 'unavailable')}"
+        )
+
     def _log_native_fault_diagnostics(self) -> None:
         """Per-arm sender timing and the collision coordinator's state at a fault."""
         for side in _SIDES:
@@ -999,7 +1022,8 @@ class BiEliteCS66RT(Robot):
             st = self._driver[side].status()
             self.logger.error(
                 f"[{side}] native fault: error={st.error!r} max_sender_gap={st.max_sender_gap_s * 1000:.1f} ms "
-                f"max_socket_write={st.max_write_s * 1000:.1f} ms planner_overruns={st.planner_overruns}"
+                f"max_socket_write={st.max_write_s * 1000:.1f} ms planner_overruns={st.planner_overruns} "
+                f"{self._rollback_trace(st)}"
             )
         if self._coordinator is not None:
             st = self._coordinator.status()
@@ -1179,6 +1203,8 @@ class BiEliteCS66RT(Robot):
         # The arm moves under MoveJ, so the last streamed target no longer applies.
         with self._servo_lock[side]:
             self._last_tcp_command[side] = None
+            self._released_tcp[side] = None
+            self._last_submit_time[side] = 0.0
         try:
             driver.moveJ(list(target_joints), float(duration_s), self.config.move_j_timeout_ms)
         except BaseException:
@@ -1347,23 +1373,50 @@ class BiEliteCS66RT(Robot):
             return
         last = self._last_tcp_command[side].copy() if self._last_tcp_command[side] is not None else current.copy()
 
-        d_lin_vs_last = float(np.linalg.norm(target_tcp[:3] - last[:3]))
         tgt_rot = Rotation.from_rotvec(target_tcp[3:6])
-        last_rot = Rotation.from_rotvec(last[3:6])
-        d_ang_vs_last = float(np.linalg.norm((tgt_rot * last_rot.inv()).as_rotvec()))
+
+        def delta(reference: np.ndarray) -> tuple[float, float]:
+            relative = tgt_rot * Rotation.from_rotvec(reference[3:6]).inv()
+            return float(np.linalg.norm(target_tcp[:3] - reference[:3])), float(np.linalg.norm(relative.as_rotvec()))
+
+        d_lin_vs_last, d_ang_vs_last = delta(last)
+        measured_lin, measured_ang = delta(current)
 
         msg = (
             f"[{side}] send_action tgt=({target_tcp[0]:+.4f},{target_tcp[1]:+.4f},{target_tcp[2]:+.4f},"
             f"rv=[{target_tcp[3]:+.3f},{target_tcp[4]:+.3f},{target_tcp[5]:+.3f}]) "
             f"d_lin(vs_last={d_lin_vs_last * 1000:.2f}mm) "
-            f"d_ang(vs_last={np.rad2deg(d_ang_vs_last):.2f}deg)"
+            f"d_ang(vs_last={np.rad2deg(d_ang_vs_last):.2f}deg) "
+            f"vs_measured=({measured_lin * 1000:.2f}mm,{measured_ang:.4f}rad)"
         )
+        # Snapshot before submission. The native rejection reports the exact
+        # references used later, when the planner consumes the mailbox.
+        try:
+            status = self._driver[side].status()
+            planned = _matrix_to_pose6(np.asarray(status.commanded_pose).reshape(4, 4))
+            planned_lin, planned_ang = delta(planned)
+            msg += (
+                f" vs_published=({planned_lin * 1000:.2f}mm,{planned_ang:.4f}rad) "
+                f"published_sequence={status.planner.sequence} {self._rollback_trace(status)}"
+            )
+        except Exception:
+            msg += " vs_published=unavailable"
         self.logger.debug(msg)
 
-        if (
+        large_step = (
             self.config.trace_translation_threshold > 0 and d_lin_vs_last > self.config.trace_translation_threshold
-        ) or (self.config.trace_rotation_threshold > 0 and d_ang_vs_last > self.config.trace_rotation_threshold):
+        ) or (self.config.trace_rotation_threshold > 0 and d_ang_vs_last > self.config.trace_rotation_threshold)
+        if large_step and not self.config.clamp_cartesian_target_jumps:
             self.logger.warn(f"LARGE STEP {msg}")
+
+        # Only the native guard decides whether the input is discontinuous.
+        linear = self.config.native_max_target_translation_jump
+        angular = self.config.native_max_target_rotation_jump
+        if (0 < linear < measured_lin) or (0 < angular < measured_ang):
+            now = time.monotonic()
+            if now - self._tracking_warn_time[side] >= 1.0:
+                self._tracking_warn_time[side] = now
+                self.logger.warn(f"TCP TRACKING GAP {msg}")
 
     def _trace_send_action_joint(self, side: str, target_joints: list[float], current_joints: list[float]) -> None:
         if not self.config.trace_servoj:
@@ -1419,12 +1472,52 @@ class BiEliteCS66RT(Robot):
         if not self.is_connected:
             raise DeviceNotConnectedError(f"{self} is not connected.")
 
+        # Cancel both released arms before a blocking submit on either side.
+        # Ordinary policy/replay actions have no grip metadata.
+        disabled = getattr(action, "disabled_arms", ())
+        if self.config.control_mode == BiEliteCS66RTControlMode.CARTESIAN_SERVO:
+            for side in _SIDES:
+                if side in disabled and self._last_submit_time[side]:
+                    self._raise_servo_error_if_any(side)
+                    self._driver[side].cancel()
+                    with self._servo_lock[side]:
+                        self._released_tcp[side] = self._last_tcp_command[side]
+                        self._last_tcp_command[side] = None
+                        self._last_submit_time[side] = 0.0
+                    self.logger.debug(f"[{side}] Grip released, braking native servo")
+
         sent: dict[str, Any] = {}
         for side in _SIDES:
-            self._send_arm_action(side, action, sent)
+            self._send_arm_action(side, action, sent, enabled=side not in disabled)
         return sent or action
 
-    def _send_arm_action(self, side: str, action: dict[str, Any], sent: dict[str, Any]) -> None:
+    def _submit_clamped_tcp(self, side: str, target_tcp: np.ndarray) -> np.ndarray:
+        try:
+            sequence, accepted, clipped = self._driver[side].submit_clamped_target(_pose6_to_matrix(target_tcp))
+        except RuntimeError:
+            self._raise_servo_error_if_any(side)
+            raise
+        if not clipped:
+            return target_tcp
+        applied = _matrix_to_pose6(accepted)
+        removed = Rotation.from_rotvec(target_tcp[3:]) * Rotation.from_rotvec(applied[3:]).inv()
+        msg = (
+            f"[{side}] TCP JUMP CLAMPED sequence={sequence} "
+            f"removed=({np.linalg.norm(target_tcp[:3] - applied[:3]) * 1000:.2f}mm,"
+            f"{np.linalg.norm(removed.as_rotvec()):.4f}rad) "
+            f"accepted_pose6={applied.tolist()}"
+        )
+        now = time.monotonic()
+        if now - self._clamp_warn_time[side] >= 1.0:
+            self._clamp_warn_time[side] = now
+            self.logger.warn(msg)
+        else:
+            self.logger.debug(msg)
+        return applied
+
+    def _send_arm_action(
+        self, side: str, action: dict[str, Any], sent: dict[str, Any], *, enabled: bool = True
+    ) -> None:
         driver = self._driver[side]
         assert driver is not None
         self._raise_servo_error_if_any(side)
@@ -1433,15 +1526,24 @@ class BiEliteCS66RT(Robot):
         gripper_key = self._gripper_key[side]
 
         if self.config.control_mode == BiEliteCS66RTControlMode.CARTESIAN_SERVO:
-            target_tcp = self._cartesian_action_to_tcp_pose(side, action)
-            self._trace_send_action(side, action, target_tcp)
-            driver.submit_target(_pose6_to_matrix(target_tcp))
-            with self._servo_lock[side]:
-                self._last_tcp_command[side] = target_tcp.copy()
-                self._last_submit_time[side] = time.monotonic()
-            # Report the sent pose back in the world frame so callers (display /
-            # replay) stay consistent with get_observation. The dataset action is
-            # recorded from the teleop/policy action, not this return value.
+            if enabled:
+                target_tcp = self._cartesian_action_to_tcp_pose(side, action)
+                self._trace_send_action(side, action, target_tcp)
+                if getattr(self.config, "clamp_cartesian_target_jumps", False):
+                    target_tcp = self._submit_clamped_tcp(side, target_tcp)
+                else:
+                    driver.submit_target(_pose6_to_matrix(target_tcp))
+                with self._servo_lock[side]:
+                    self._last_tcp_command[side] = target_tcp.copy()
+                    self._last_submit_time[side] = time.monotonic()
+            else:
+                # Pico4 holds its requested pose, which may differ from the
+                # accepted goal. Use Pico4's seed only before the first gesture
+                # or after reset, when there is no released goal to report.
+                target_tcp = self._released_tcp[side]
+                if target_tcp is None:
+                    target_tcp = self._cartesian_action_to_tcp_pose(side, action)
+            # The RT recorder pairs this world-frame goal with measured state.
             sent.update(self._tcp_rotvec_to_feature_values(side, self._base_pose6_to_world(side, target_tcp)))
         else:
             joint_keys = self._joint_pos_keys[side]
@@ -1483,6 +1585,7 @@ class BiEliteCS66RT(Robot):
         for side in _SIDES:
             with self._servo_lock[side]:
                 self._last_tcp_command[side] = None
+                self._released_tcp[side] = None
                 self._last_submit_time[side] = 0.0
 
     # =========================================================================
