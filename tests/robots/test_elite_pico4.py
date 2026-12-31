@@ -144,6 +144,8 @@ def test_bimanual_grips_anchor_independently():
     xrt = connect_fake(teleop)
     xrt.left_grip = 1.0
     first = teleop.get_action()
+    assert list(first) == list(teleop.action_features["names"])
+    assert first.disabled_arms == first.copy().disabled_arms == {"right"}
     np.testing.assert_allclose(position(first, "left_"), MEASURED[:3], atol=1e-6)
     np.testing.assert_allclose(position(first, "right_"), START[:3], atol=1e-6)
     xrt.pose[0] += 0.05
@@ -153,6 +155,95 @@ def test_bimanual_grips_anchor_independently():
     np.testing.assert_allclose(position(regripped, "right_"), right_pose[:3], atol=1e-6)
     np.testing.assert_allclose(position(regripped, "left_"), position(pushed, "left_"), atol=1e-6)
     assert source.call_count == 2
+
+
+def test_bimanual_failed_anchor_cannot_replay_the_pre_release_target():
+    source = Mock(return_value=(MEASURED, MEASURED))
+    teleop = EliteBiPico4(BiPico4Config(), source)
+    xrt = connect_fake(teleop)
+    xrt.left_grip = 1.0
+    assert "left" not in teleop.get_action().disabled_arms
+    xrt.left_grip = 0.4  # hysteresis keeps this gesture enabled
+    assert "left" not in teleop.get_action().disabled_arms
+    xrt.left_grip = 0.0
+    assert "left" in teleop.get_action().disabled_arms
+    xrt.left_grip = 1.0
+    source.side_effect = RuntimeError("RTSI down")
+    assert "left" in teleop.get_action().disabled_arms
+    source.side_effect = None
+    assert "left" in teleop.get_action().disabled_arms
+    xrt.left_grip = 0.0
+    teleop.get_action()
+    xrt.left_grip = 1.0
+    assert "left" not in teleop.get_action().disabled_arms
+    assert source.call_count == 3
+    assert xrt.left_reads == xrt.right_reads == 7
+
+
+def test_rt_record_keeps_accepted_goal_through_clamp_release_and_regrip(monkeypatch):
+    from lerobot.robots.bi_elite_cs66_rt.bi_elite_cs66_rt import BiEliteCS66RT
+    from lerobot.scripts import lerobot_record as record
+
+    robot = BiEliteCS66RT(
+        BiEliteCS66RTConfig(
+            left_use_gripper=False,
+            right_use_gripper=False,
+            left_world_rotation=np.eye(3).tolist(),
+            right_world_rotation=np.eye(3).tolist(),
+            clamp_cartesian_target_jumps=True,
+            native_max_target_translation_jump=0.1,
+            native_max_target_rotation_jump=0.3,
+        )
+    )
+    for side in ("left", "right"):
+        robot._driver[side] = Mock()
+        robot._driver[side].commanded_pose.return_value = np.eye(4)
+        robot._rtsi[side] = Mock()
+        robot._rtsi[side].getActualTCPPose.return_value = [0.4, 0, 0.3, 0, 0, 0]
+        robot._gripper[side] = Mock()
+        robot._gripper[side].get_gripper_position.return_value = 0.5
+    teleop = make_elite_pico4_teleoperator(BiPico4Config(), robot)
+    xrt = connect_fake(teleop)
+    frames = []
+    clipped = np.eye(4)
+    clipped[:3, 3] = [0.417, -0.003, 0.3]
+
+    def submit(pose):
+        if len(frames) == 2:
+            return 2, clipped, True
+        return len(frames), pose, False
+
+    robot._driver["left"].submit_clamped_target.side_effect = submit
+    events = {"exit_early": False, "go_start": False}
+    features = record._build_raw_passthrough_dataset_features(robot, use_videos=False)
+    dataset = SimpleNamespace(fps=30, features=features, add_frame=frames.append)
+
+    def next_frame(**kwargs):
+        events["exit_early"] = len(frames) == 7
+        xrt.left_grip = float(len(frames) in (1, 2, 5))
+        xrt.pose[0] += 0.02
+        xrt.get_left_trigger = lambda: 0.1 * len(frames)
+        robot._rtsi["left"].getActualTCPPose.return_value[0] += 0.01
+
+    monkeypatch.setattr(record, "_record_loop_sleep", next_frame)
+    monkeypatch.setattr(record, "refresh_listener_events", lambda events: None)
+    robot._is_connected = True
+    try:
+        record.flexiv_rizon4_rt_record_loop(robot, events, 30, dataset, teleop, control_time_s=10)
+    finally:
+        robot._is_connected = False
+
+    actions = np.stack([frame["action"] for frame in frames])
+    assert actions.shape == (7, 20)
+    np.testing.assert_allclose(actions[:, 0], [START[0], 0.41, 0.417, 0.417, 0.417, 0.45, 0.45])
+    np.testing.assert_allclose(actions[2, :3], clipped[:3, 3])
+    np.testing.assert_array_equal(actions[2:4, :9], actions[3:5, :9])
+    np.testing.assert_array_equal(actions[5, :9], actions[6, :9])
+    np.testing.assert_allclose(actions[1:, 9], [0.9, 0.8, 0.7, 0.6, 0.5, 0.4])
+    np.testing.assert_allclose([f["observation.state"][0] for f in frames], 0.4 + np.arange(7) * 0.01)
+    assert robot._driver["left"].submit_clamped_target.call_count == 3
+    assert robot._driver["left"].cancel.call_count == 2
+    robot._driver["right"].submit_clamped_target.assert_not_called()
 
 
 def test_an_elite_reader_does_not_change_an_ordinary_pico4_instance():

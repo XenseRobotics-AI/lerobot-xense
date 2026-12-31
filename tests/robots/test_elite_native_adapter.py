@@ -18,6 +18,7 @@ import yaml
 from lerobot.cameras.realsense.configuration_realsense import RealSenseCameraConfig  # noqa: F401
 from lerobot.robots.bi_elite_cs66_rt.bi_elite_cs66_rt import BiEliteCS66RT
 from lerobot.robots.bi_elite_cs66_rt.config_bi_elite_cs66_rt import BiEliteCS66RTConfig
+from lerobot.robots.bi_elite_cs66_rt.pico4 import EliteBiPico4Action
 from lerobot.robots.elite_cs66_rt.config_elite_cs66_rt import EliteCS66RTConfig
 from lerobot.robots.elite_cs66_rt.elite_cs66_rt import (
     EliteCS66RT,
@@ -88,6 +89,170 @@ def _bi():
 
 def _pose(rotvec, xyz=(0.3, 0.0, 0.4)):
     return np.concatenate([xyz, rotvec]).astype(np.float64)
+
+
+def test_bimanual_tracking_gap_is_distinct_from_input_jump_and_throttled(monkeypatch):
+    robot = _bi()
+    robot.logger = Mock()
+    robot.config.native_max_target_rotation_jump = 0.3
+    robot.config.native_max_target_translation_jump = 0.1
+    target = _pose([0, 0, 0.502366], xyz=MEASURED_RPY[:3])
+    robot._last_tcp_command["left"] = _pose([0, 0, 0.4765], xyz=MEASURED_RPY[:3])
+    status = robot._driver["left"].status.return_value
+    status.commanded_pose = _pose6_to_matrix(_pose([0, 0, 0.1], xyz=MEASURED_RPY[:3])).ravel()
+    status.planner = SimpleNamespace(sequence=2646)
+    status.rollbacks, status.last_rollback_sequence, status.last_seed_reason = 3, 2645, "rollback"
+    clock = Mock(return_value=1.0)
+    monkeypatch.setattr("lerobot.robots.bi_elite_cs66_rt.bi_elite_cs66_rt.time", SimpleNamespace(monotonic=clock))
+    for _ in range(2):
+        robot._trace_send_action("left", {}, target)
+    robot.logger.warn.assert_called_once()
+    msg = robot.logger.warn.call_args.args[0]
+    assert "TCP TRACKING GAP" in msg and "d_ang(vs_last=1.48deg)" in msg
+    assert "vs_measured=(0.00mm,0.5024rad)" in msg
+    assert "vs_published=(0.00mm,0.4024rad) published_sequence=2646" in msg
+    assert "rollbacks=3 last_rollback_sequence=2645 last_seed_reason=rollback" in msg
+    clock.return_value = 2.0
+    robot._trace_send_action("left", {}, target)
+    assert robot.logger.warn.call_count == 2
+
+
+def test_bimanual_trace_keeps_command_deltas_without_measured_feedback():
+    robot = _bi()
+    robot.logger = Mock()
+    feedback = robot._rtsi["left"].getActualTCPPose
+    robot.send_action({"left_tcp.x": 0.40})
+    feedback.assert_called_once()
+    robot.send_action({"left_tcp.x": 0.41})
+    feedback.assert_called_once()
+    robot.config.native_max_target_translation_jump = 0.1
+    feedback.side_effect = RuntimeError("feedback unavailable")
+    sent = robot.send_action({"left_tcp.x": 0.42})
+    assert feedback.call_count == 2
+    assert sent["left_tcp.x"] == pytest.approx(0.42)
+    assert any(
+        "[left]" in msg and "vs_last=10.00mm" in msg and "vs_measured=" not in msg
+        for (msg,), _ in robot.logger.debug.call_args_list
+    )
+
+
+def test_bimanual_rollback_diagnostics_compatible_with_old_wheel():
+    assert BiEliteCS66RT._rollback_trace(_status()) == "rollback_diagnostics=unavailable"
+
+
+def test_clamp_reports_accepted_world_goal_and_warns_even_without_tracing():
+    robot = _bi()
+    robot.logger = Mock()
+    robot.config.clamp_cartesian_target_jumps = True
+    robot.config.trace_servoj = False
+    robot._R_wb["left"] = Rotation.from_rotvec([0.4, -0.2, 0.1]).as_matrix()
+    robot._p_wb["left"] = np.array([-0.08, 0.28, 1.22])
+    left, right = robot._driver["left"], robot._driver["right"]
+    applied = _pose([0, 0, 0.3], xyz=(0.1, 0, 0))
+    left.submit_clamped_target.return_value = (8, _pose6_to_matrix(applied), True)
+    right.submit_clamped_target.side_effect = lambda raw: (8, raw, False)
+    target = _pose([0, 0, 0.9], xyz=(0.3, 0, 0))
+    action = robot._tcp_rotvec_to_feature_values("left", robot._base_pose6_to_world("left", target))
+    expected = robot._tcp_rotvec_to_feature_values("left", robot._base_pose6_to_world("left", applied))
+    action["right_tcp.x"] = 0.01
+    for _ in range(2):
+        sent = robot.send_action(action)
+        np.testing.assert_allclose(left.submit_clamped_target.call_args.args[0], _pose6_to_matrix(target), atol=1e-6)
+        for key, value in expected.items():
+            assert sent[key] == pytest.approx(value, abs=1e-6)
+        assert sent["right_tcp.x"] == pytest.approx(0.01)
+        np.testing.assert_allclose(robot._last_tcp_command["left"], applied, atol=1e-9)
+    left.submit_target.assert_not_called()
+    robot.logger.warn.assert_called_once()
+    assert "[left] TCP JUMP CLAMPED sequence=8" in robot.logger.warn.call_args.args[0]
+
+
+def test_clamping_does_not_swallow_a_controller_fault():
+    robot = _bi()
+    robot.config.clamp_cartesian_target_jumps = True
+    robot._driver["left"].submit_clamped_target.side_effect = RuntimeError("controller fault")
+    with pytest.raises(RuntimeError, match="controller fault"):
+        robot.send_action({"left_tcp.x": 0.5})
+    robot._driver["right"].submit_clamped_target.assert_not_called()
+
+
+@pytest.mark.parametrize("clamp", [False, True])
+def test_release_cancels_once_and_holds_tcp_action_while_other_arm_tracks(clamp):
+    robot = _bi()
+    robot.config.trace_servoj = False
+    robot.config.clamp_cartesian_target_jumps = clamp
+    left, right = robot._driver.values()
+    robot._gripper["right"] = gripper = Mock()
+    for driver in (left, right):
+        driver.submit_clamped_target.side_effect = lambda raw: (1, raw, False)
+    submit = "submit_clamped_target" if clamp else "submit_target"
+    action = {"left_tcp.x": 0.31, "right_tcp.x": 0.55, "right_gripper.pos": 0.6}
+    robot.send_action(EliteBiPico4Action(action, frozenset({"right"})))
+    right.cancel.assert_not_called()
+    getattr(right, submit).assert_not_called()
+    action.update(robot._tcp_rotvec_to_feature_values("right", _pose([0.1, 0.2, 0.3], (0.55, 0.01, 0.3))))
+    active = robot.send_action(action)
+    expected = {k: v for k, v in active.items() if k.startswith("right_tcp.")}
+    assert len(expected) == 9
+    assert expected["right_tcp.x"] == pytest.approx(0.55)
+    released = EliteBiPico4Action(action, frozenset({"right"}))
+    for x in (0.39, 0.40, 0.41):
+        released["right_gripper.pos"] = x
+        robot._rtsi["right"].getActualTCPPose.return_value = [x, *MEASURED_RPY[1:]]
+        sent = robot.send_action(released)
+        assert {k: sent[k] for k in expected} == expected
+        assert sent["left_tcp.x"] == pytest.approx(0.31)
+        assert sent["right_gripper.pos"] == x
+        gripper.set_gripper_position.assert_called_with(x)
+        assert set(sent) == set(robot.action_features)
+    right.cancel.assert_called_once_with()
+    left.cancel.assert_not_called()
+    assert getattr(left, submit).call_count == gripper.set_gripper_position.call_count == 5
+    assert getattr(right, submit).call_count == 1
+    assert robot._last_tcp_command["right"] is None
+    assert robot._last_submit_time["right"] == 0.0
+    action["right_tcp.x"] = 0.41
+    assert robot.send_action(action)["right_tcp.x"] == pytest.approx(0.41)
+    assert getattr(right, submit).call_count == 2
+
+
+def test_release_holds_accepted_goal_and_reset_restores_pico_seed():
+    robot = _bi()
+    robot.config.clamp_cartesian_target_jumps = True
+    robot.config.trace_servoj = False
+    left = robot._driver["left"]
+    applied = _pose([0.0, 0.0, 0.3], (0.11, 0.01, 0.25))
+    left.submit_clamped_target.return_value = (1, _pose6_to_matrix(applied), True)
+    both = frozenset({"left", "right"})
+    idle = EliteBiPico4Action({"left_tcp.x": 0.38}, both)
+    assert robot.send_action(idle)["left_tcp.x"] == pytest.approx(0.38)
+    robot._rtsi["left"].getActualTCPPose.return_value = [0.35, *MEASURED_RPY[1:]]
+    target = robot._tcp_rotvec_to_feature_values("left", _pose([0, 0, 0.9], (0.32, 0.05, 0.23)))
+    active = robot.send_action(EliteBiPico4Action(target, frozenset({"right"})))
+    assert active["left_tcp.x"] == pytest.approx(0.11)
+    for key, value in robot._tcp_rotvec_to_feature_values("left", applied).items():
+        assert active[key] == pytest.approx(value, abs=1e-6)
+    np.testing.assert_allclose(robot._last_tcp_command["left"], applied, atol=1e-9)
+    assert robot.send_action(EliteBiPico4Action(target, both)) == active
+    assert robot.send_action(EliteBiPico4Action({"left_tcp.x": 0.6}, both)) == active
+    left.submit_clamped_target.assert_called_once()
+    left.cancel.assert_called_once()
+    robot._clear_reset_targets()
+    assert robot.send_action(EliteBiPico4Action({"left_tcp.x": 0.34}, both))["left_tcp.x"] == pytest.approx(0.34)
+    left.cancel.assert_called_once()
+
+
+def test_released_grips_do_not_hide_faults_or_cancel_a_reset():
+    robot = _bi()
+    disabled = EliteBiPico4Action({}, frozenset({"left", "right"}))
+    robot._last_submit_time["left"] = 1.0
+    robot._joint_reset.active = True
+    robot.send_action(disabled)
+    robot._driver["left"].cancel.assert_not_called()
+    robot._joint_reset.active = False
+    robot._driver["right"].check_error.side_effect = RuntimeError("sender failure")
+    with pytest.raises(RuntimeError, match="sender failure"):
+        robot.send_action(disabled)
 
 
 # ── MoveJ keeps the servo alive ─────────────────────────────────────────────

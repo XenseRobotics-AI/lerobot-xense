@@ -38,6 +38,7 @@ class PublisherTests(unittest.TestCase):
         robot._joint_reset = JointReset(robot.config)
         robot._servo_lock = {side: threading.Lock() for side in ("left", "right")}
         robot._last_tcp_command = dict.fromkeys(("left", "right"))
+        robot._released_tcp = dict.fromkeys(("left", "right"))
         robot._last_submit_time = dict.fromkeys(("left", "right"), 0.0)
         robot._gripper = {side: Mock() for side in ("left", "right")}
         for gripper in robot._gripper.values():

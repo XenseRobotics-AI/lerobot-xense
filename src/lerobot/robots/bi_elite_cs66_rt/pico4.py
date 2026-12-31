@@ -5,7 +5,7 @@ The shared Pico4 classes and their configuration remain unchanged.
 """
 
 from collections.abc import Callable, Sequence
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -28,6 +28,7 @@ class ElitePico4(Pico4):
     def __init__(self, config: Pico4Config, source: Callable[[], TCPPose]):
         super().__init__(config)
         self._grip_anchor_source = source
+        self._anchor_valid = False
 
     def _transform_pico_to_world_coordinate(self, pos: np.ndarray, quat: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         world_pose = super()._transform_pico_to_world_coordinate(pos, quat)
@@ -36,24 +37,41 @@ class ElitePico4(Pico4):
         # Elite reader anchor on that same sample without reading the SDK twice
         # or duplicating the shared filtering, mapping and rate-limiting loop.
         if self._enabled and not self._was_enabled:
-            self._anchor_target_to_robot()
+            self._anchor_valid = self._anchor_target_to_robot()
         return world_pose
 
-    def _anchor_target_to_robot(self) -> None:
+    def _anchor_target_to_robot(self) -> bool:
         try:
             pose = np.asarray(self._grip_anchor_source(), dtype=np.float64)
         except Exception as exc:
             self.logger.warn(f"[ANCHOR] Could not read the robot TCP, keeping the last target: {exc}")
-            return
-        if pose.ndim != 1 or pose.size < 7 or not np.isfinite(pose[:7]).all():
+            return False
+        if (
+            pose.ndim != 1
+            or pose.size < 7
+            or not np.isfinite(pose[:7]).all()
+            or np.linalg.norm(pose[3:7]) < 1e-8
+        ):
             self.logger.warn(f"[ANCHOR] Invalid robot TCP {pose}, keeping the last target")
-            return
+            return False
         self.logger.debug(f"[ANCHOR] grip pressed: target {self._target_pos} -> robot TCP {pose[:3]}")
         self._target_pos = pose[:3].astype(np.float32)
         self._target_quat = normalize_quaternion(pose[3:7], input_format="wxyz")
         # Accept the measured pose immediately, without slewing from the old target.
         self._prev_target_pos = self._target_pos.copy()
         self._prev_target_quat = self._target_quat.copy()
+        return True
+
+
+class EliteBiPico4Action(dict[str, Any]):
+    """A BiPico4 action with per-sample grip state outside the action fields."""
+
+    def __init__(self, values: dict[str, Any], disabled_arms: frozenset[str]):
+        super().__init__(values)
+        self.disabled_arms = disabled_arms
+
+    def copy(self) -> "EliteBiPico4Action":
+        return EliteBiPico4Action(self, self.disabled_arms)
 
 
 class EliteBiPico4(BiPico4):
@@ -65,6 +83,14 @@ class EliteBiPico4(BiPico4):
         # connect/pre_init/reset/disconnect methods continue to own both arms.
         self._left_pico4 = ElitePico4(self._left_pico4.config, lambda: source()[0])
         self._right_pico4 = ElitePico4(self._right_pico4.config, lambda: source()[1])
+
+    def get_action(self) -> EliteBiPico4Action:
+        action = super().get_action()
+        # Use the same grip sample as the pose. A failed anchor must not
+        # restart a cancelled target on re-grip.
+        readers = (("left", self._left_pico4), ("right", self._right_pico4))
+        disabled = frozenset(side for side, reader in readers if not (reader._enabled and reader._anchor_valid))
+        return EliteBiPico4Action(action, disabled)
 
 
 def make_elite_pico4_teleoperator(config: TeleoperatorConfig, robot: "Robot") -> Pico4 | BiPico4:

@@ -497,7 +497,8 @@ def test_startup_captures_actual_joints_only_after_success(rig, monkeypatch, go_
     if isinstance(robot, BiEliteCS66RT):
         robot._connect_arm = Mock()
         robot._check_joint_move = Mock()
-        monkeypatch.setattr(bi_module, "_import_elite_sdk", lambda: SimpleNamespace())
+        sdk = SimpleNamespace(EliteDriverConfig=SimpleNamespace(sync_servo_steps=True))
+        monkeypatch.setattr(bi_module, "_import_elite_sdk", lambda: sdk)
         robot._move_j_blocking = Mock(side_effect=move)
     else:
         dashboard = Mock()
